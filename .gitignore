@@ -1,0 +1,102 @@
+# 创建时间：2026-06-21 00:00:00
+#
+# Android 产物忽略规则，local.properties 不入库。
+
+# Gradle
+.gradle/
+# 本地 Gradle 根目录不止一个名字：/.gradle-local/ 之外还有测量与测试用的 .gradle-test-home/（1.4 GB 缓存，
+# 含配置缓存自加密密钥），一条泛化规则覆盖所有 .gradle-* 变体
+/.gradle-*/
+build/
+
+# Local configuration (sdk path, keystore passwords, etc.)
+local.properties
+.env
+.env.*
+.envrc
+.envrc.*
+*.env
+!.env*.example
+!.env*.sample
+!.env*.template
+
+# Generated files
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+.DS_Store
+
+# Captures
+captures/
+/.workbuddy/
+/_tmp-*
+
+# Actions 构建产物只下载到本地验收，不回写仓库
+/release/
+
+# Kotlin
+.kotlin/
+
+# Keystore / local secrets (release signing materials never leave the machine)
+.secrets/
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# External native build
+.externalNativeBuild/
+.cxx/
+
+# Windows 误生成的保留名文件与缩略图缓存
+nul
+Thumbs.db
+
+# 本地性能剖析与堆转储产物
+*.hprof
+*.perfetto-trace
+*.trace
+
+# Python 辅助脚本缓存
+__pycache__/
+*.py[cod]
+
+# 本地设计原稿，应用只使用 app/src/main/res/ 中的资源
+/docs/design/
+.claude/
+# 共享项目技能，其他工具状态只留在本机。
+/.agents/*
+!/.agents/skills/
+/CLAUDE.local.md
+/AGENTS.override.md
+.gemini/
+# AI 工具本地会话/规划数据（含本机路径与个人 AI 对话，禁止入库）
+.mimosa/
+.zcode/
+.qoder/
+.codex/
+
+# Gitea 镜像/本地 CI 配置：与 GitHub Actions 无关，按主机各自维护，不入库
+/.gitea/
+
+# 验证与安全检测产物：截图、logcat/gfxinfo 抓取、UI dump、性能测量结果、扫描报告一律不入库。
+# 图片与日志按后缀锚定仓库根；UI dump 与扫描输出必须写进 /verify/，不再用根级 *.xml/*.txt 兜底，
+# 否则 lint.xml、settings.xml、LICENSE.txt、NOTICE.txt 这类该入库的文件会静默 add 不上。
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/*.log
+/verify/
+/scripts/perf/results/
+/.qodersec/
+
+# 本地内部开发记录：只留本机，不纳入远程提交；取消跟踪后靠这条防止再被加回
+docs/development.md

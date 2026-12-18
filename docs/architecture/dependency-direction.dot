@@ -1,0 +1,31 @@
+digraph vplay_dependencies {
+  rankdir=TB;
+  graph [fontname="Microsoft YaHei", nodesep=0.4, ranksep=0.55];
+  node [shape=box, style="rounded,filled", fontname="Microsoft YaHei", fontsize=11, fillcolor="#f8fafc"];
+  edge [fontname="Microsoft YaHei", fontsize=10, color="#475569"];
+
+  // 箭头由使用方指向依赖，虚线标出跨层引用。装配入口单独列出。
+  ui [label="ui\nCompose 与 ViewModel", fillcolor="#dbeafe"];
+  playback [label="playback\n播放服务与媒体源", fillcolor="#dcfce7"];
+  data [label="data\n外部服务与存储", fillcolor="#fef9c3"];
+  domain [label="domain\n模型与 Repository 契约", fillcolor="#ede9fe"];
+  core [label="core\n网络、日志和工具"];
+  di [label="core/di/AppContainer\n依赖装配"];
+
+  ui -> di;
+  ui -> domain;
+  ui -> data [label="设置、缓存、首页徽标、弹幕"];
+  ui -> playback [label="控制器与会话"];
+  ui -> core;
+  data -> domain;
+  data -> core;
+  playback -> domain;
+  playback -> core;
+  data -> playback [label="AndroidDeviceProfile", style=dashed];
+  playback -> data [label="设备能力 DTO、封面来源校验", style=dashed];
+  domain -> core [label="SkipMarkers 使用 TicksUtil", style=dashed];
+  di -> data;
+  di -> domain;
+  di -> core;
+  { rank=same; data; playback; }
+}

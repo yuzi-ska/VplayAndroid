@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  创建时间：2026-06-24 18:00:00
+
+  Material 主题：DayNight 主题，NoActionBar，windowBackground 透明。
+  使用 android:Theme.Material.Light.NoActionBar（无需 appcompat 依赖）。
+
+  为什么不用 Theme.Material3.DayNight.NoActionBar：
+  - Material3 XML 主题需要 material3 库的 XML 资源，当前依赖可能不全
+  - 降级到系统 Material 主题更可靠
+  - 运行时实际由 Compose VplayTheme 接管，XML 主题仅影响启动
+
+  SplashScreen 主题：
+  - Theme.Vplay.Splash 继承 Theme.SplashScreen
+  - postSplashScreenTheme 指向 Theme.Vplay
+  - Manifest 中 application 使用 Theme.Vplay.Splash
+-->
+<resources>
+    <style name="Theme.Vplay" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="Theme.Vplay.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@android:color/white</item>
+        <item name="windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="postSplashScreenTheme">@style/Theme.Vplay</item>
+    </style>
+</resources>

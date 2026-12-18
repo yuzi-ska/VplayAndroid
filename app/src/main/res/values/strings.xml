@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  创建时间：2026-06-20 12:00:00
+
+  字符串资源：应用名称、播放器方向锁入口、设置页信息架构文案。
+  播放器错误文案按失败类别一句结论（见 player_error_* ），技术细节不进资源。
+-->
+<resources>
+    <string name="app_name">Vplay</string>
+    <string name="player_lock_landscape">进入横屏</string>
+    <string name="player_unlock_landscape">退出横屏</string>
+    <string name="settings_about_section">关于</string>
+    <string name="settings_version_label">版本</string>
+
+    <!-- 播放器错误覆盖卡片：主文案一句结论、零技术术语，MIME/codec/错误码只进「详情」与日志 -->
+    <string name="player_error_dolby_vision">这台设备不支持该影片的杜比视界格式</string>
+    <string name="player_error_video_unplayable">这台设备无法播放该影片的画面格式</string>
+    <string name="player_error_decoder">播放该影片时出现解码错误</string>
+    <string name="player_error_network">网络连接中断，请稍后重试</string>
+    <string name="player_error_server">服务器拒绝了这次播放请求</string>
+    <string name="player_error_unknown">无法播放该影片</string>
+    <string name="player_error_retry">重试</string>
+    <string name="player_error_details">详情</string>
+    <string name="player_error_back">返回</string>
+    <string name="player_error_details_title">错误详情</string>
+    <string name="player_error_copy">复制</string>
+    <string name="player_error_close">关闭</string>
+    <string name="player_error_copied">错误详情已复制</string>
+
+    <!-- 播放器行内轻提示：保留当前播放，不整屏报错 -->
+    <string name="player_notice_auto_next_failed">未能自动播放下一集，请从剧集详情页选择</string>
+    <string name="player_notice_auto_play_setting_failed">自动连播设置保存失败，请重试</string>
+    <string name="player_notice_aspect_mode_setting_failed">画面比例设置保存失败，请重试</string>
+
+    <!-- 弹幕：顶栏入口、播放器面板与设置页共用一套文案 -->
+    <string name="danmaku_title">弹幕</string>
+    <string name="danmaku_enabled">开启弹幕</string>
+    <string name="danmaku_font_size">字号</string>
+    <string name="danmaku_density">密度</string>
+    <string name="danmaku_density_hint" formatted="false">密度越高同屏弹幕越多（100% 约 80 条）</string>
+    <string name="danmaku_opacity">不透明度</string>
+    <string name="danmaku_display_area">显示区域</string>
+    <string name="danmaku_display_area_hint">底部留白，避免遮挡字幕</string>
+    <string name="danmaku_speed">速度</string>
+    <string name="danmaku_speed_hint">100% = 8 秒横穿屏幕</string>
+    <string name="danmaku_blocked_keywords">屏蔽词</string>
+    <string name="danmaku_blocked_empty">未设置屏蔽词</string>
+    <string name="danmaku_blocked_input_hint">输入要屏蔽的词</string>
+    <string name="danmaku_add_keyword">添加</string>
+    <string name="danmaku_remove_keyword">删除</string>
+    <string name="danmaku_state_loading">正在加载弹幕…</string>
+    <string name="danmaku_state_matched">已匹配：%1$s · %2$s</string>
+    <string name="danmaku_state_empty">该集暂无弹幕</string>
+    <string name="danmaku_state_no_match">未匹配到弹幕</string>
+    <string name="danmaku_state_failed">弹幕加载失败</string>
+    <string name="danmaku_percent_value">%1$d%%</string>
+    <string name="danmaku_settings_hint">播放中可在播放器「弹幕」面板实时调整字号、密度等；关闭弹幕不发起任何弹幕请求。</string>
+    <string name="danmaku_pref_save_failed">弹幕设置保存失败，请重试</string>
+    <string name="player_chapters">章节</string>
+    <string name="player_chapter_number">第 %1$d 章</string>
+    <plurals name="player_chapter_count">
+        <item quantity="other">共 %1$d 章</item>
+    </plurals>
+    <string name="login_required_fields">请填写服务器地址和用户名</string>
+    <string name="login_invalid_server_url">服务器地址需以 http:// 或 https:// 开头</string>
+    <string name="library_shuffle_preparing">正在准备随机播放</string>
+    <string name="login_failed">登录失败，请重试</string>
+    <string name="login_server_protocol_failed">服务器响应异常，请核对服务器地址后重试</string>
+    <string name="player_connection_failed">无法连接播放器，请重试</string>
+    <string name="media_type_movie">电影</string>
+    <string name="media_type_series">电视剧</string>
+    <string name="media_type_season">季</string>
+    <string name="media_type_episode">单集</string>
+    <string name="media_type_music">音乐</string>
+    <string name="player_seek_cancel">取消</string>
+
+    <!-- 折叠屏悬停控制台：下半屏常驻播控与全屏切换文案 -->
+    <string name="player_tabletop_exit_split">切回全屏</string>
+    <string name="player_tabletop_enter_split">恢复悬停分屏</string>
+    <string name="player_tabletop_play">播放</string>
+    <string name="player_tabletop_pause">暂停</string>
+    <string name="player_tabletop_rewind">快退 10 秒</string>
+    <string name="player_tabletop_forward">快进 10 秒</string>
+    <string name="player_tabletop_previous">上一集</string>
+    <string name="player_tabletop_next">下一集</string>
+    <string name="player_tabletop_settings">播放设置</string>
+    <string name="player_tabletop_back">返回</string>
+    <string name="player_lock_screen">锁定屏幕</string>
+    <string name="player_unlock_screen">解除屏幕锁定</string>
+    <string name="player_speed_boost_2x">2x 倍速播放中</string>
+    <string name="player_double_tap_rewind">快退 %1$d 秒</string>
+    <string name="player_double_tap_forward">快进 %1$d 秒</string>
+</resources>

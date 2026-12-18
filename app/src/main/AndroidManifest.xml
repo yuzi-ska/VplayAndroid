@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  创建时间：2026-06-20 12:00:00
+
+  清单文件：不写 package 属性（AGP 8 用 namespace）。
+  声明 INTERNET、ACCESS_NETWORK_STATE、FOREGROUND_SERVICE、FOREGROUND_SERVICE_MEDIA_PLAYBACK 权限。
+  MainActivity 设 launcher + exported=true + supportsPictureInPicture。
+  预留 networkSecurityConfig（为用户服务器域名 cleartext 放行）。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
+    <!--
+      allowBackup=false：凭据与设置在 files/datastore 域，原来的备份白名单只含 sharedpref，
+      allowBackup=true 实际什么都备份不了、零收益，却留下「以后谁把凭据写进 SharedPreferences
+      就自动进云备份」的隐患。关掉后 backup_rules/data_extraction_rules 也不再被读取，已一并删除。
+    -->
+    <application
+        android:name=".VplayApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Vplay.Splash"
+        android:networkSecurityConfig="@xml/network_security_config">
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
+
+        <!--
+          主窗口不写死 screenOrientation，避免在折叠屏展开态触发 Android 15 Letterbox 左右黑边，
+          并兼容 Android 16（API 36）≥600dp 忽略固定方向的平台规范。
+          运行时由 MainActivity 按 smallestScreenWidthDp 分流：手机/合盖外屏（<600dp）保持竖屏锁定，
+          折叠屏展开态/平板（≥600dp）使用 UNSPECIFIED 铺满全屏。
+        -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:supportsPictureInPicture="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|uiMode"
+            android:resizeableActivity="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          播放前台服务：MediaSessionService 自动处理 FOREGROUND_SERVICE 生命周期。
+
+          为什么不从 BOOT_COMPLETED 启动：
+          - Android 15 禁止后台启动前台服务，监听开机事件无意义
+          - 用户主动发起播放时才绑定服务，符合省电原则
+
+          onTaskRemoved 默认行为：pauseAllPlayersAndStopSelf，用户滑走卡片时停止播放。
+        -->
+        <service
+            android:name=".playback.PlaybackService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+
+    </application>
+
+</manifest>

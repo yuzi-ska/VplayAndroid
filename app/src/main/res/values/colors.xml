@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  创建时间：2026-06-20 12:00:00
+
+  颜色资源：品牌色 #0B64FE（来自 docs/frontdesign.md）。
+-->
+<resources>
+    <color name="brand_primary">#0B64FE</color>
+</resources>

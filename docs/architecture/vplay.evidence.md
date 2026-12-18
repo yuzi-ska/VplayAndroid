@@ -1,0 +1,28 @@
+# 源码与回归入口
+
+生产代码位于 `app/src/main/java/com/vplay/android/`。JVM 测试位于 `app/src/test/`，设备测试位于 `app/src/androidTest/`。按类名或函数名查找，测试类可能与其他用例共用文件。
+
+| 行为 | 源码入口 | 回归测试 |
+| --- | --- | --- |
+| 登录、会话失效及凭据保护 | `SessionDataStore`、`handleAuthExpiry`、`redactSecrets` | `SessionExpiryDecisionTest`、`SessionTokenCipherTest`、`LoggerRedactionTest` |
+| 版本显示与请求头 | `formatAppVersionLabel`、`EmbyUrlBuilder.buildMediaBrowserAuthHeader` | `SettingsVersionTest`、`EmbyUrlBuilderTest`、`EmbyApiTest` |
+| 正式版更新、下载和重试 | `ReleaseUpdateViewModel`、`GitHubReleaseRepository`、`AppRelease.isNewerThan` | `GitHubReleaseRepositoryTest`、`SettingsViewModelTest`、`ReleaseDialogTest` |
+| 安装包校验及系统安装 | `verifyUpdatePackage`、`installIntent`、`ReleaseDialog` | `UpdatePackageTest`、设备上的 `UpdateInstallerTest` |
+| 更新间隔与弹幕授权 | `DataStoreSettingsStore`、`SettingsViewModel.saveDanmakuService` | `ServiceSettingsTest`、`SettingsViewModelTest`、`DanmakuServiceRowTest` |
+| 弹幕取数、切集和开关 | `DandanplayDanmakuSource`、`PlayerDanmakuController` | `DandanplayDanmakuSourceTest`、`PlayerViewModelDanmakuTest`、`SettingsViewModelDanmakuTest` |
+| 首页续看和媒体库筛选 | `HomeViewModel`、`resolvePlaybackPositionTicks` | `HomeViewModelTest`、`HomeViewModelCacheTest` |
+| 起播、恢复和切集 | `PlayerViewModel`、`rememberPlaybackConnection`、`PlaybackSessionRegistry` | `PlayerViewModelTest`、`PlayerScreenResumeTest` |
+| 连播与手动队列 | `onPlaybackEnded`、`neighborItem`、`isQueueCommandAllowed` | `AutoNextEpisodeTest`、`PlayerQueueCommandsTest`、`AutoPlayNextSettingTest` |
+| 进度与会话切换 | `PlaybackCoordinator`、`PlaybackService` | `PlaybackCoordinatorTest`、`PlaybackServiceCoordinatorBindingTest` |
+| 折叠屏与方向锁 | `resolvePlayerFoldableMode`、`rememberPlayerOrientationOverride` | `PlayerFoldablePostureTest`、`PlayerOrientationOverrideTest` |
+| 字幕选择、跳转和渲染 | `resolvePreferredSubtitleOption`、`ExternalSubtitleParserFactory`、`renderSubtitleCues` | `PlayerTrackOptionsTest`、`ExternalSubtitleParserTest`、设备上的 `SubtitleCueLayoutTest` |
+| 杜比视界判定与播放错误 | `blockedDolbyVision`、`onVideoPathFailure`、`playbackErrorOf` | `VideoTrackDiagnosticTest`、`PlayerViewModelTest` |
+| 蓝光原盘读取 | `BlurayIsoMediaSource`、`M2tsDataSource` | `BlurayIsoTest`、`M2tsRangeTest`、`BlurayTrackMappingTest` |
+
+## 复验
+
+```sh
+./gradlew :app:testDebugUnitTest --tests "*SettingsViewModelTest" --tests "*ServiceSettingsTest"
+```
+
+> **必须** 修改表中行为时，核对源符号、测试类和断言。跟随真实设备验收步骤检查[连播](../spec/frontend/auto-next-acceptance.md)、[字幕](../spec/frontend/subtitle-guidelines.md)或[蓝光](../spec/frontend/bluray-playback-guidelines.md)。当次结果写入对应的验收记录。

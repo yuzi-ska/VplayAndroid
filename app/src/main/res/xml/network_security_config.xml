@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  创建时间：2026-06-20 12:00:00
+
+  网络安全配置：Android 端支持用户自建 HTTP Emby 服务器。
+  network_security_config 是打包期静态资源，不能在运行时按用户输入动态插入域名。
+  Emby 播放 URL 凭据只允许追加到相对地址或同源地址，外部绝对 URL 不携带 token。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

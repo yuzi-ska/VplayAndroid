@@ -1,0 +1,11 @@
+Vplay Android
+SPDX-License-Identifier: GPL-3.0-only
+
+Vplay Android is free software distributed under the GNU General Public
+License version 3, without any warranty. See GPL-3.0.txt in this directory.
+
+Source and build instructions:
+https://github.com/yuzi-ska/VplayAndroid
+
+Third-party components retain their own licenses. See ffmpeg-NOTICE.txt,
+bluray-NOTICE.txt, Apache-2.0.txt and LGPL-2.1.txt in this directory.
