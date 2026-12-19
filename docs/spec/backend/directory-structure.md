@@ -25,9 +25,9 @@ app/src/main/java/com/vplay/android/
 │   ├── search/                  # LibrarySearch（打分/归一化纯函数）
 │   └── query/EmbyLibraryQueries.kt  # 按 collectionType 规范化查询参数的顶层函数
 ├── data/                        # 外部数据接入与映射
-│   ├── emby/                    # EmbyApi(接口) + EmbyApiImpl + EmbyUrlBuilder + DtoMappers
+│   ├── emby/                    # EmbyApi、EmbyApiImpl、EmbyUrlBuilder、DtoMappers、ServerAddressResolver
 │   │   └── dto/                 # 所有 Emby DTO（@Serializable，PascalCase 字段）
-│   ├── repository/              # EmbyRepositoryImpl、SessionRepositoryImpl、GitHubReleaseRepository
+│   ├── repository/              # EmbyRepositoryImpl、SessionRepositoryImpl、GitHubReleaseRepository 和更新包校验
 │   ├── session/SessionDataStore.kt
 │   ├── cache/                   # ContentCacheStore + ContentCacheKeys + PersistedModels（SWR 快照）
 │   ├── danmaku/                 # 弹弹play 协议客户端（不走 EmbyApi）
@@ -44,7 +44,7 @@ app/src/main/java/com/vplay/android/
 └── ui/                          # Compose UI
     ├── theme/                   # Color、Type、Shape、Theme、Motion(时长档位)、SharedTransition
     ├── components/              # 跨屏复用组件：EmbyImage、VplayCard、DeckMedia、MediaItemCard、Loading/ErrorState、CredentialInput、VplaySlider
-    ├── navigation/              # VplayApp 根编排、Routes、VplayNavHost、BottomNavBar
+    ├── navigation/              # VplayApp 根编排、Routes、VplayNavHost、BottomNavBar、SideNavRail
     └── <screen>/                # 每屏一包：login、account、home、library、detail、favorites、person、player、search、settings
         ├── XxxScreen.kt         # Composable 屏幕
         ├── XxxViewModel.kt      # 状态机 + 业务编排
@@ -81,9 +81,9 @@ app/src/main/java/com/vplay/android/
 
 ## 命名约定
 
-- DTO 后缀 `Dto`；Repository 实现后缀 `Impl`；ViewModel 工厂在 `VplayNavHost` 内联声明，不再有 `ViewModelFactory` 文件后缀。
+- DTO 使用 `Dto` 后缀。Repository 实现沿用 `Impl` 后缀或按数据源命名，如 `GitHubReleaseRepository`。页面级 ViewModel 在 `VplayNavHost` 内联创建，跨页面的 `ReleaseUpdateViewModel` 由 `VplayApp` 创建。
 - Deck 风格组件前缀 `Deck`（`DeckPosterCard`、`DeckSectionHeader`）；项目级封装组件前缀 `Vplay`（`VplayElevatedCard`、`VplayBrand`）。
-- UI 状态：`sealed interface XxxUiState { Loading; Success; Error }`，数据体命名 `XxxUiData`。
+- 加载型页面可用 `sealed interface XxxUiState { Loading; Success; Error }`，数据体命名 `XxxUiData`。播放页用 `PlayerUiState` 同时保存会话、加载和错误状态。
 - 常量 `UPPER_SNAKE_CASE`：类内放 `private companion object`，文件级用 `private const val`；需要被测试断言的用 `internal`（如 `LIBRARY_PAGE_SIZE`、`HOME_BADGE_TTL_MILLIS`）。
 - **不允许单个大文件承载多个职责**：一个文件只做一件事；出现「主屏状态机 + 画面宿主 + 弹层 + 数据翻译 + 覆盖层控件」这类混合时必须按职责拆到同包新文件，而不是继续加行数。参照 `ui/player/`：`PlayerScreen`（状态机与编排）、`PlayerVideoSurface`（PlayerView 绑定与手势）、`PlayerOptionSheets`（弹层分发与样式）、`PlayerTrackOptions`（Tracks→选项翻译）、`PlayerScreenChrome`（加载/错误/覆盖控件）、`PlayerTopBar`、`PlayerQueueCommands`。
 - `// region Xxx` / `// endregion` 只用于**同一职责内部**的分段（如 `EmbyApiImpl`、`EmbyRepositoryImpl` 按端点分组），不得拿来给巨型文件做视觉隔断。

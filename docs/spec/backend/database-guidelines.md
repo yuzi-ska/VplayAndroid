@@ -13,10 +13,13 @@
 | 用户设置（缓存上限等） | Preferences DataStore | `data/settings/SettingsStore.kt`（store 名 `vplay_settings`，**新设置项进这里，不开新 store**） |
 | 首页 NEW 徽标 | DataStore + JSON 序列化对象 | `data/home/HomeBadgeStore.kt`（store 名 `vplay_home_badges`） |
 | 页面数据快照（SWR 缓存） | 文件型内容缓存 | `data/cache/ContentCacheStore.kt`（`cacheDir/content_cache/`） |
-| 图片缓存 | Coil DiskCache（cacheDir，上限读 `SettingsStore`） | `core/di/AppContainer.imageLoader` + `data/cache/ImageCacheManager.kt` |
+| 图片缓存 | Coil DiskCache（`cacheDir/image_cache/`，上限读 `SettingsStore`） | `core/di/AppContainer.imageLoader` + `data/cache/ImageCacheManager.kt` |
+| 应用内更新包 | 应用缓存文件（`cacheDir/updates/`），通过 FileProvider 只读共享 | `data/repository/GitHubReleaseRepository.kt`、`res/xml/update_paths.xml` |
 | 播放会话（进程内） | 内存 `ConcurrentHashMap`，不落盘 | `playback/PlaybackSessionRegistry.kt` |
 
 **禁止引入数据库**，除非出现明确的离线查询需求（先在 spec 里立项再动手）。
+
+设置页的「清除缓存」清理页面快照和图片。更新包由 `GitHubReleaseRepository` 单独管理，下载失败或取消时删除临时文件，下次下载前清理旧包。安装前发现文件已被清理时，提示用户重新下载。
 
 ## 内容缓存（ContentCacheStore）规范
 

@@ -11,7 +11,7 @@
 
 - [项目指南](../AGENTS.md)说明代码边界，[项目交接](../HANDOFF.md)列出待办和易错点。
 - [项目技能](../.agents/skills/)按任务组织。支持技能的工具可从 `start` 开始，其他工具可直接阅读相应目录的 `SKILL.md`。
-- [架构说明](architecture/vplay.architecture-understanding.md)介绍模块分工、播放链路和状态归属。
+- [架构说明](architecture/vplay.architecture-understanding.md)从系统全景、外部服务和本地数据讲到[应用组件](architecture/vplay.architecture-understanding.md#应用组件)、[包依赖](architecture/vplay.architecture-understanding.md#包依赖)、[播放流程](architecture/vplay.architecture-understanding.md#一次播放如何完成)与[错误恢复](architecture/vplay.architecture-understanding.md#播放错误与恢复)。
 - [开发规范](spec/index.md)收录界面、数据、播放和测试约定。
 - [开发流程](spec/workflow.md)说明任务从开始到验证、提交和交接的做法。
 

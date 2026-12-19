@@ -4,13 +4,18 @@
 
 | 行为 | 源码入口 | 回归测试 |
 | --- | --- | --- |
-| 登录、会话失效及凭据保护 | `SessionDataStore`、`handleAuthExpiry`、`redactSecrets` | `SessionExpiryDecisionTest`、`SessionTokenCipherTest`、`LoggerRedactionTest` |
+| 启动路由与账号切换 | `resolveStartupState`、`AccountViewModel`、`SessionRepositoryImpl` | `MainActivityStartupTest`、`AccountViewModelTest` |
+| 会话失效及凭据保护 | `SessionDataStore`、`handleAuthExpiry`、`redactSecrets` | `SessionExpiryDecisionTest`、`SessionClearDecisionTest`、`SessionTokenCipherTest`、`LoggerRedactionTest` |
+| 内网探测与地址映射 | `AppContainer.scheduleServerAddressRefresh`、`ServerAddressResolver`、`ServerAddressRegistry` | `ServerAddressResolverTest`、`ServerAddressRegistryTest` |
+| 页面快照与缓存清理 | `FileContentCacheStore`、`CoilImageCacheManager`、`SettingsViewModel.clearCache` | `ContentCacheStoreTest`、`HomeViewModelCacheTest`、`SettingsViewModelTest` |
 | 版本显示与请求头 | `formatAppVersionLabel`、`EmbyUrlBuilder.buildMediaBrowserAuthHeader` | `SettingsVersionTest`、`EmbyUrlBuilderTest`、`EmbyApiTest` |
-| 正式版更新、下载和重试 | `ReleaseUpdateViewModel`、`GitHubReleaseRepository`、`AppRelease.isNewerThan` | `GitHubReleaseRepositoryTest`、`SettingsViewModelTest`、`ReleaseDialogTest` |
+| 正式版检查、下载、取消和发布页回退 | `ReleaseUpdateViewModel`、`GitHubReleaseRepository`、`AppRelease.isNewerThan`、`ReleaseDialog` | `GitHubReleaseRepositoryTest`、`SettingsViewModelTest`、`ReleaseDialogTest` |
 | 安装包校验及系统安装 | `verifyUpdatePackage`、`installIntent`、`ReleaseDialog` | `UpdatePackageTest`、设备上的 `UpdateInstallerTest` |
-| 更新间隔与弹幕授权 | `DataStoreSettingsStore`、`SettingsViewModel.saveDanmakuService` | `ServiceSettingsTest`、`SettingsViewModelTest`、`DanmakuServiceRowTest` |
+| 更新间隔与弹幕授权 | `DataStoreSettingsStore.reserveAutomaticUpdateCheck`、`SettingsViewModel.saveDanmakuService` | `ServiceSettingsTest`、`SettingsViewModelTest`、`DanmakuServiceRowTest` |
 | 弹幕取数、切集和开关 | `DandanplayDanmakuSource`、`PlayerDanmakuController` | `DandanplayDanmakuSourceTest`、`PlayerViewModelDanmakuTest`、`SettingsViewModelDanmakuTest` |
 | 首页续看和媒体库筛选 | `HomeViewModel`、`resolvePlaybackPositionTicks` | `HomeViewModelTest`、`HomeViewModelCacheTest` |
+| 首页续播入口和自适应导航 | `HomeResumeLead`、`BottomNavBar`、`SideNavRail` | `DetailInteractionTest`、`NavigationBarUiTest`、`AdaptiveLayoutTest` |
+| 媒体源与外链鉴权 | `EmbyRepositoryImpl.startPlayback`、`EmbyUrlBuilder.buildStreamUrl`、`EmbyMediaSourceFactory` | `EmbyUrlBuilderTest`、`EmbyMediaSourceFactoryTest` |
 | 起播、恢复和切集 | `PlayerViewModel`、`rememberPlaybackConnection`、`PlaybackSessionRegistry` | `PlayerViewModelTest`、`PlayerScreenResumeTest` |
 | 连播与手动队列 | `onPlaybackEnded`、`neighborItem`、`isQueueCommandAllowed` | `AutoNextEpisodeTest`、`PlayerQueueCommandsTest`、`AutoPlayNextSettingTest` |
 | 进度与会话切换 | `PlaybackCoordinator`、`PlaybackService` | `PlaybackCoordinatorTest`、`PlaybackServiceCoordinatorBindingTest` |

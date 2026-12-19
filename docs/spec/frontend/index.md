@@ -167,7 +167,7 @@
 
 - 状态机固定三态：`sealed interface XxxUiState { Loading; Success(data); Error(message) }`；带刷新的 Success 加 `isRefreshing` 字段，复杂数据体拆成 `XxxUiData`。
 - 暴露方式：`private val _uiState = MutableStateFlow(...)` + `val uiState = _uiState.asStateFlow()`；UI 用 `collectAsStateWithLifecycle()` 收集。
-- 依赖注入：每屏在 `VplayNavHost` 的 composable 里用 `viewModel(factory = viewModelFactory { initializer { ... } })` 手动注入 Repository（参照 `VplayNavHost.kt` 的 LOGIN/HOME 分支；旧的 `XxxViewModelFactory.kt` 文件已并入导航层，不要再新建）。
+- 页面级 ViewModel 在 `VplayNavHost` 的 composable 里用 `viewModel(factory = viewModelFactory { initializer { ... } })` 注入 Repository，参照 LOGIN/HOME 分支。更新检查和下载跨页面共享，由 `VplayApp` 创建 `ReleaseUpdateViewModel`，设置页复用同一实例。
 - 加载触发：底栏 tab 屏用 `loadIfNeeded()` 防 tab 切换重复整屏 loading；参数驱动屏（Detail/Person）由 `LaunchedEffect(id) { viewModel.load(id) }` 触发，异步回来后校验 id 未变再写状态。
 - 用户可触发的首页刷新入口只有三处：下拉刷新、底栏再点首页、播放结束定向失效。另有两处非用户触发的 `load()`：`loadIfNeeded()` 发现首页来源筛选（精选轮播 / 继续观看 / 最新媒体三处任一）变化、账号切换事件，二者逻辑都不得改动；定向失效必须绕开 `loadIfNeeded()` 的 Success 短路（走 `load()`）。
 - 播放结束定向失效：`HomeScreen` 只在首页可交互期间 `LaunchedEffect(viewModel) { viewModel.watchPlaybackStaleness() }` 订阅 `PlaybackStateStaleness.version`（进详情/播放页时组合销毁即停止订阅；PiP 期间首页不在 `visibleEntries` 因此不会被"热更新"——这条是结构推断，真机只验证了等价的「详情页吸收 bump、返回首页补刷一次」）；`onPlaybackStaleness` 只在版本前进**且没有刷新在途**时 `load()` 一次，保留旧内容与滚动位置、不发滚顶事件、不加定时器与可见刷新按钮。
