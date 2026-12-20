@@ -80,7 +80,7 @@ UI 只通过 domain 契约访问业务数据；Emby HTTP 接口统一收敛在 `
 - 字幕轨选择、字幕响应解码与字幕画面渲染是三个独立环节，修复时必须用实际轨道、Cue 文本和截图分别定位。
 - 字幕字体统一交给 Android 系统与 Media3 正常回退；APK 不打包字幕字体，不解析 ASS `[Fonts]`，也不下载或路由 Emby 字体 Attachment。字幕文本保持原始 Unicode；不得把 PUA 硬编码替换成某个汉字，也不得按剧集补丁伪造字形。
 - ASS/SSA 渲染保留作者字号和定位，只清理会破坏可读性的颜色、字体族和字符级字号 Span。
-- 直板机/合盖外屏主界面保持竖屏锁，播放页由应用内旋转键切换固定横竖屏；折叠屏展开态/大屏（≥600dp）主界面与播放页使用 `UNSPECIFIED` 遵守系统自动旋转并支持 Tabletop 悬停分屏。
+- 直板机和合盖外屏浏览时保持竖屏，常规播放页独立跟随传感器。全屏防误触锁同时锁定当前方向，解锁恢复跟随。系统分屏只锁触控。片尾隐藏锁和旋转键，随当前显示区恢复浏览方向。禁止修改系统旋转设置。折叠屏展开态和大屏（≥600dp）默认使用 `UNSPECIFIED` 遵守系统自动旋转，保留 Tabletop 悬停分屏。
 - 播放器统一使用纯 Compose 播控（`PlayerView.useController = false`，常规全屏采用左下角布局、零淡入淡出动画、0ms 单击显隐、左右窄边缘 20% 双击快退/快进 10s、中央 60% 双击暂停/继续、长按 2x 临时倍速、锁屏防误触与横屏/宽屏右侧半透明抽屉），不得回退原生 XML `PlayerControlView` 或长期遮挡视频中央画面。
 - `PlaybackService` 接入音频焦点（`USAGE_MEDIA` + `AUDIO_CONTENT_TYPE_MOVIE`）、拔耳机暂停、持续会话订阅及 `MediaSession` 系统媒体控制（标题/副标题/认证封面 `CacheBitmapLoader`/`setSessionActivity`）；PiP 宽高比统一钳位在 `[100/239, 239/100]` 并提供 `sourceRectHint`。
 - 播放退出、切集、网络地址探测和异步会话更新必须处理取消与晚到结果，避免旧状态回写；同条目异步刷新 `MediaMetadata` 不得清除轨道错误或覆盖用户选轨。

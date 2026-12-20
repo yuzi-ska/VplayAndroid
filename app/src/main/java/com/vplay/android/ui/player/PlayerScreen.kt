@@ -29,6 +29,7 @@
 package com.vplay.android.ui.player
 
 import com.vplay.android.R
+import com.vplay.android.resolvePlayerRequestedOrientation
 
 import android.content.res.Configuration
 import android.os.SystemClock
@@ -166,14 +167,14 @@ fun PlayerScreen(
         resolvedMode = foldableMode,
     )
 
-    // 播放页方向策略：折叠屏/大屏默认 UNSPECIFIED 遵守系统自动旋转开关，直板机默认竖屏；
-    // 用户显式点旋转按钮后按手动覆盖方向生效。
+    // 手机全屏独立跟随传感器，展开的大屏保留系统方向策略。
     val allowNaturalOrientation = shouldAllowNaturalPlayerOrientation(
         hasFoldingFeature = foldableSnapshot != null,
         smallestScreenWidthDp = mainActivity?.currentDisplaySmallestWidthDp(configuration)
             ?: configuration.smallestScreenWidthDp,
     )
-    var manualLandscapeOverride by rememberPlayerOrientationOverride(allowNaturalOrientation)
+    val windowManaged = isInPictureInPictureMode || isInMultiWindowMode || isTabletopMode
+    var manualLandscapeOverride by rememberPlayerOrientationOverride(allowNaturalOrientation, windowManaged)
     val effectiveLandscape = manualLandscapeOverride
         ?: (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
     val rotationButtonContentDescription = stringResource(
@@ -182,15 +183,8 @@ fun PlayerScreen(
     val currentEffectiveLandscape by rememberUpdatedState(effectiveLandscape)
     val currentAllowNaturalOrientation by rememberUpdatedState(allowNaturalOrientation)
     val currentManualLandscapeOverride by rememberUpdatedState(manualLandscapeOverride)
-    LaunchedEffect(allowNaturalOrientation, manualLandscapeOverride, mainActivity) {
-        mainActivity?.setPlayerOrientationPolicy(
-            allowNaturalOrientation = allowNaturalOrientation,
-            manualLandscapeOverride = manualLandscapeOverride,
-        )
-    }
-
     var barScrubPreview by remember { mutableStateOf<ScrubPreview?>(null) }
-    var isScreenLocked by remember { mutableStateOf(false) }
+    var isScreenLocked by remember(allowNaturalOrientation, windowManaged) { mutableStateOf(false) }
     var controlsInteractionTick by remember { mutableIntStateOf(0) }
     val onControlsInteraction: () -> Unit = { controlsInteractionTick += 1 }
     var activeSkipAction by remember { mutableStateOf<SkipAction?>(null) }
@@ -203,13 +197,27 @@ fun PlayerScreen(
     val playbackSnapshot = controller?.let {
         rememberPlayerPlaybackSnapshot(controller = it, isScrubbing = barScrubPreview != null)
     }
-    LaunchedEffect(isTabletopMode, isInPictureInPictureMode, playbackSnapshot?.playbackState, uiState.error) {
+    val ended = playbackSnapshot?.playbackState == Player.STATE_ENDED
+    val requestedOrientation = resolvePlayerRequestedOrientation(
+        allowNaturalOrientation, manualLandscapeOverride, isScreenLocked, windowManaged, ended,
+    )
+    LaunchedEffect(mainActivity, requestedOrientation, playbackSnapshot?.playbackState, uiState.isExitingPlayback) {
+        if (!uiState.isExitingPlayback) mainActivity?.setPlayerOrientationPolicy(requestedOrientation, ended)
+    }
+    val manualTarget = manualLandscapeOverride
+    if (mainActivity != null && !allowNaturalOrientation && !windowManaged && !isScreenLocked &&
+        !ended && !uiState.isExitingPlayback && manualTarget != null) {
+        FollowRotationAfterManualTurn(mainActivity, manualTarget) {
+            if (manualLandscapeOverride == manualTarget) manualLandscapeOverride = null
+        }
+    }
+    LaunchedEffect(isTabletopMode, isInPictureInPictureMode, playbackSnapshot?.playbackState, uiState.error, connectionError) {
         if (isTabletopMode || isInPictureInPictureMode) {
             controlsVisible.value = false
-            isScreenLocked = false
         }
-        if (playbackSnapshot?.playbackState == Player.STATE_ENDED || uiState.error != null) {
+        if (ended || uiState.error != null || connectionError != null) {
             isScreenLocked = false
+            manualLandscapeOverride = null
         }
         barScrubPreview = null
     }
@@ -264,7 +272,7 @@ fun PlayerScreen(
         onNavigateBack()
     }
 
-    // 播放页进入沉浸模式，离开时固定恢复竖屏与主界面系统栏外观。
+    // 播放页进入沉浸模式，离开时恢复主界面方向与系统栏。
     DisposableEffect(Unit) {
         mainActivity?.setPlaybackUiActive(true)
         onDispose {
@@ -344,15 +352,8 @@ fun PlayerScreen(
                         viewModel.updatePlayerLoading(false)
                         (context as? MainActivity)?.setPictureInPicturePlaybackActive(false)
                         // 片尾：恢复系统栏并保持全屏顶栏/重播可见；悬停态保持当前方向与上下分屏
-                        val tabletopNow = currentIsTabletopMode
-                        controlsVisible.value = !tabletopNow
-                        if (!tabletopNow) {
-                            manualLandscapeOverride = null
-                        }
-                        mainActivity?.setPlaybackEndedChrome(
-                            ended = true,
-                            keepCurrentOrientation = tabletopNow,
-                        )
+                        controlsVisible.value = !currentIsTabletopMode
+                        mainActivity?.setPlaybackEndedChrome(ended = true)
                         // 自动连播：开关判定、季内/队列切集与季末跨季解析全部在 ViewModel
                         viewModel.onPlaybackEnded()
                     }
@@ -1054,7 +1055,9 @@ fun PlayerScreen(
             if (isScreenLocked) {
                 if (controlsVisible.value) {
                     PlayerScreenLockedOverlay(
+                        isInMultiWindowMode = isInMultiWindowMode,
                         onUnlock = {
+                            manualLandscapeOverride = null
                             isScreenLocked = false
                             controlsVisible.value = true
                             onControlsInteraction()
@@ -1074,6 +1077,7 @@ fun PlayerScreen(
                         hasPreviousInQueue = viewModel.hasPreviousInQueue(),
                         hasNextInQueue = viewModel.hasNextInQueue(),
                         landscapeFullscreen = effectiveLandscape,
+                        isInMultiWindowMode = isInMultiWindowMode,
                         rotationButtonContentDescription = rotationButtonContentDescription,
                         onLockScreen = {
                             isScreenLocked = true

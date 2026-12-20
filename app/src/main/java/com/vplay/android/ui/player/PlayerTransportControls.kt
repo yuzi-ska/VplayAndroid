@@ -180,6 +180,7 @@ internal fun PlayerFullscreenControls(
     hasNextInQueue: Boolean,
     landscapeFullscreen: Boolean,
     rotationButtonContentDescription: String,
+    isInMultiWindowMode: Boolean = false,
     onLockScreen: () -> Unit,
     onToggleLandscape: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -381,40 +382,46 @@ internal fun PlayerFullscreenControls(
                     }
                 }
 
-                // 右下角工具区：锁屏防误触 + 横竖屏旋转 + 播放设置
+                // 右下角工具区：防误触与方向锁 + 横竖屏旋转 + 播放设置
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(groupSpacing),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(
-                        onClick = {
-                            onUserInteraction()
-                            onLockScreen()
-                        },
-                        modifier = Modifier
-                            .size(toolButtonSize)
-                            .testTag(PLAYER_LOCK_BUTTON_TAG),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.LockOpen,
-                            contentDescription = stringResource(R.string.player_lock_screen),
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(21.dp),
-                        )
+                    if (!showingReplay) {
+                        IconButton(
+                            onClick = {
+                                onUserInteraction()
+                                onLockScreen()
+                            },
+                            modifier = Modifier
+                                .size(toolButtonSize)
+                                .testTag(PLAYER_LOCK_BUTTON_TAG),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LockOpen,
+                                contentDescription = stringResource(
+                                    if (isInMultiWindowMode) R.string.player_lock_controls else R.string.player_lock_screen,
+                                ),
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = {
-                            onUserInteraction()
-                            onToggleLandscape()
-                        },
-                        modifier = Modifier.size(toolButtonSize),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_screen_rotation),
-                            contentDescription = rotationButtonContentDescription,
-                            tint = if (landscapeFullscreen) Color.White else Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(22.dp),
-                        )
+                    if (!showingReplay && !isInMultiWindowMode) {
+                        IconButton(
+                            onClick = {
+                                onUserInteraction()
+                                onToggleLandscape()
+                            },
+                            modifier = Modifier.size(toolButtonSize),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_screen_rotation),
+                                contentDescription = rotationButtonContentDescription,
+                                tint = if (landscapeFullscreen) Color.White else Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                     IconButton(
                         onClick = {
@@ -440,6 +447,7 @@ internal fun PlayerFullscreenControls(
 @Composable
 internal fun PlayerScreenLockedOverlay(
     onUnlock: () -> Unit,
+    isInMultiWindowMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
@@ -458,7 +466,9 @@ internal fun PlayerScreenLockedOverlay(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Filled.Lock,
-                    contentDescription = stringResource(R.string.player_unlock_screen),
+                    contentDescription = stringResource(
+                        if (isInMultiWindowMode) R.string.player_unlock_controls else R.string.player_unlock_screen,
+                    ),
                     tint = Color.White,
                     modifier = Modifier.size(22.dp),
                 )

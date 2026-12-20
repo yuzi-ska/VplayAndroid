@@ -19,7 +19,7 @@
 | 起播、恢复和切集 | `PlayerViewModel`、`rememberPlaybackConnection`、`PlaybackSessionRegistry` | `PlayerViewModelTest`、`PlayerScreenResumeTest` |
 | 连播与手动队列 | `onPlaybackEnded`、`neighborItem`、`isQueueCommandAllowed` | `AutoNextEpisodeTest`、`PlayerQueueCommandsTest`、`AutoPlayNextSettingTest` |
 | 进度与会话切换 | `PlaybackCoordinator`、`PlaybackService` | `PlaybackCoordinatorTest`、`PlaybackServiceCoordinatorBindingTest` |
-| 折叠屏与方向锁 | `resolvePlayerFoldableMode`、`rememberPlayerOrientationOverride` | `PlayerFoldablePostureTest`、`PlayerOrientationOverrideTest` |
+| 折叠屏、片尾切屏、自动旋转和分屏防误触 | `resolvePlayerFoldableMode`、`rememberPlayerOrientationOverride`、`FollowRotationAfterManualTurn`、`resolvePlayerRequestedOrientation`、`setPlayerOrientationPolicy`、`PlayerFullscreenControls` | `MainActivityStartupTest`、`PlayerFoldablePostureTest`、`PlayerOrientationOverrideTest`、`PlayerOptionSheetUiTest` |
 | 字幕选择、跳转和渲染 | `resolvePreferredSubtitleOption`、`ExternalSubtitleParserFactory`、`renderSubtitleCues` | `PlayerTrackOptionsTest`、`ExternalSubtitleParserTest`、设备上的 `SubtitleCueLayoutTest` |
 | 杜比视界判定与播放错误 | `blockedDolbyVision`、`onVideoPathFailure`、`playbackErrorOf` | `VideoTrackDiagnosticTest`、`PlayerViewModelTest` |
 | ISO 目录缓存、按需读取、预读超时与取消 | `BlurayIsoMediaSource`、`BlurayIsoSession`、`BlurayRangeReader` | `BlurayIsoTest` 的排队、晚到响应和阻塞取消用例、[原盘实测步骤](../spec/frontend/bluray-playback-guidelines.md#读取与时间轴回归契约) |

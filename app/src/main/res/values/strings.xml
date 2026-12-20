@@ -85,8 +85,10 @@
     <string name="player_tabletop_next">下一集</string>
     <string name="player_tabletop_settings">播放设置</string>
     <string name="player_tabletop_back">返回</string>
-    <string name="player_lock_screen">锁定屏幕</string>
-    <string name="player_unlock_screen">解除屏幕锁定</string>
+    <string name="player_lock_screen">锁定操作和屏幕方向</string>
+    <string name="player_unlock_screen">解锁操作和屏幕方向</string>
+    <string name="player_lock_controls">锁定操作</string>
+    <string name="player_unlock_controls">解锁操作</string>
     <string name="player_speed_boost_2x">2x 倍速播放中</string>
     <string name="player_double_tap_rewind">快退 %1$d 秒</string>
     <string name="player_double_tap_forward">快进 %1$d 秒</string>

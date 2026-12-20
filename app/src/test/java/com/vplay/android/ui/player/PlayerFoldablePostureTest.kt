@@ -53,9 +53,45 @@ class PlayerOrientationOverrideTest {
         }
         compose.runOnIdle { assertNull(lock.value) }
     }
+
+    @Test
+    fun manualOverrideDoesNotLeakAcrossWindowModes() {
+        val managed = mutableStateOf(false)
+        lateinit var manual: MutableState<Boolean?>
+        compose.setContent {
+            manual = rememberPlayerOrientationOverride(false, managed.value)
+        }
+        compose.runOnIdle {
+            manual.value = true
+            managed.value = true
+        }
+        compose.runOnIdle {
+            assertNull(manual.value)
+            managed.value = false
+        }
+        compose.runOnIdle { assertNull(manual.value) }
+    }
 }
 
 class PlayerFoldablePostureTest {
+
+    @Test
+    fun manualRotationReleasesOnlyWhenDeviceMatchesTarget() {
+        for (naturalLandscape in listOf(false, true)) {
+            for (angle in listOf(0, 25, 335, 359)) {
+                assertTrue(matchesManualOrientation(angle, naturalLandscape, naturalLandscape))
+                assertFalse(matchesManualOrientation(angle, naturalLandscape, !naturalLandscape))
+            }
+            for (angle in listOf(65, 90, 115, 245, 270, 295)) {
+                assertTrue(matchesManualOrientation(angle, naturalLandscape, !naturalLandscape))
+                assertFalse(matchesManualOrientation(angle, naturalLandscape, naturalLandscape))
+            }
+            for (angle in listOf(-1, 45, 135, 180, 225, 315, 360)) {
+                assertFalse(matchesManualOrientation(angle, naturalLandscape, false))
+                assertFalse(matchesManualOrientation(angle, naturalLandscape, true))
+            }
+        }
+    }
 
     @Test
     fun noFeature_returnsStandard() {

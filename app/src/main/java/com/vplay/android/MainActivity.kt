@@ -261,15 +261,12 @@ class MainActivity : ComponentActivity() {
      * 片尾：退出沉浸并恢复主界面系统栏外观（图标/edge-to-edge/色域）。
      * 重新起播：再进沉浸。
      * 若不恢复 appearance + colorMode，系统栏会继续按播放器深色采样，主界面浅色主题图标/栏色错乱。
-     * 悬停态片尾传 [keepCurrentOrientation] = true，避免把横置悬停的大折叠强行扭回竖屏。
+     * 片尾仍可切换内外屏，方向随 PlayerScreen 的窗口状态更新。
      */
-    fun setPlaybackEndedChrome(ended: Boolean, keepCurrentOrientation: Boolean = false) {
+    fun setPlaybackEndedChrome(ended: Boolean) {
         if (!shouldApplyPlaybackEndedChrome(isPlaybackUiActive)) return
         isPlaybackEndedChrome = ended
         if (ended) {
-            if (!keepCurrentOrientation) {
-                applyMainUiOrientation(currentDisplaySmallestWidthDp(resources.configuration))
-            }
             restoreMainUiChrome(forceDarkBackground = true)
         } else {
             applyPlaybackImmersiveChrome()
@@ -355,23 +352,9 @@ class MainActivity : ComponentActivity() {
         updatePlaybackDisplayMode(false)
     }
 
-    /** 播放器横屏是 Activity 内的临时全屏状态，不依赖物理传感器或系统自动旋转开关。 */
-    fun setPlayerLandscape(landscape: Boolean) {
-        requestedOrientation = playerOrientationForFullscreen(landscape)
-    }
-
-    /**
-     * 播放页方向策略：大屏/折叠屏默认 UNSPECIFIED（遵守系统自动旋转开关，便于横放进入悬停态），
-     * 普通直板机与合盖小屏维持默认竖屏；用户显式点击旋转按钮后按手动覆盖方向生效。
-     */
-    fun setPlayerOrientationPolicy(
-        allowNaturalOrientation: Boolean,
-        manualLandscapeOverride: Boolean?,
-    ) {
-        val target = resolvePlayerRequestedOrientation(
-            allowNaturalOrientation = allowNaturalOrientation,
-            manualLandscapeOverride = manualLandscapeOverride,
-        )
+    /** 丢弃退出后及片尾与重播切换时晚到的旧方向请求。 */
+    internal fun setPlayerOrientationPolicy(target: Int, ended: Boolean) {
+        if (!isPlaybackUiActive || isPlaybackEndedChrome != ended) return
         if (requestedOrientation != target) {
             requestedOrientation = target
             if (shouldReapplyPlaybackImmersiveChrome(isPlaybackUiActive, isPlaybackEndedChrome)) {
@@ -468,9 +451,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/**
- * 播放器全屏方向只描述当前 Activity 的画面状态：横屏不跟随传感器，退出全屏固定恢复竖屏。
- */
+/** 旋转键指定的临时方向。 */
 internal fun playerOrientationForFullscreen(landscapeFullscreen: Boolean): Int =
     if (landscapeFullscreen) {
         ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -481,10 +462,16 @@ internal fun playerOrientationForFullscreen(landscapeFullscreen: Boolean): Int =
 internal fun resolvePlayerRequestedOrientation(
     allowNaturalOrientation: Boolean,
     manualLandscapeOverride: Boolean?,
+    screenLocked: Boolean = false,
+    windowManaged: Boolean = false,
+    ended: Boolean = false,
 ): Int = when {
+    windowManaged -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    ended -> if (allowNaturalOrientation) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    screenLocked -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
     manualLandscapeOverride != null -> playerOrientationForFullscreen(manualLandscapeOverride)
     allowNaturalOrientation -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
 }
 
 internal fun shouldEnterPictureInPicture(

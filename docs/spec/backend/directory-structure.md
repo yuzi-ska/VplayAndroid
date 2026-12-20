@@ -9,7 +9,7 @@
 ```
 app/src/main/java/com/vplay/android/
 ├── VplayApplication.kt          # 应用入口，构造并持有 AppContainer
-├── MainActivity.kt              # 唯一 Activity：Splash、Edge-to-Edge、PiP 与会话启动
+├── MainActivity.kt              # 唯一 Activity：Splash、Edge-to-Edge、窗口方向、PiP 与会话启动
 ├── core/                        # 横向基础设施，不含业务
 │   ├── di/AppContainer.kt       # 手动 DI 容器
 │   ├── log/Logger.kt            # 日志门面

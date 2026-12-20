@@ -78,9 +78,9 @@ class MainActivityStartupTest {
     }
 
     @Test
-    fun resolvePlayerRequestedOrientation_respectsFoldableNaturalAndManualOverride() {
+    fun playerFollowsSensorOnPhoneAndSystemOnLargeScreenUnlessManuallyRotated() {
         assertEquals(
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR,
             resolvePlayerRequestedOrientation(allowNaturalOrientation = false, manualLandscapeOverride = null),
         )
         assertEquals(
@@ -95,6 +95,44 @@ class MainActivityStartupTest {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
             resolvePlayerRequestedOrientation(allowNaturalOrientation = true, manualLandscapeOverride = false),
         )
+    }
+
+    @Test
+    fun endedPlaybackFollowsDisplayChangesAndIgnoresOldManualAndLockedState() {
+        fun endedOrientation(largeScreen: Boolean, managed: Boolean = false) =
+            resolvePlayerRequestedOrientation(
+                allowNaturalOrientation = largeScreen,
+                manualLandscapeOverride = true,
+                screenLocked = true,
+                windowManaged = managed,
+                ended = true,
+            )
+
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, endedOrientation(false))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, endedOrientation(true))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, endedOrientation(false, managed = true))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, endedOrientation(false))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR, resolvePlayerRequestedOrientation(false, null))
+    }
+
+    @Test
+    fun lockFreezesActualRotationEvenAfterManualTurnAndDefersToManagedWindows() {
+        for (largeScreen in listOf(false, true)) {
+            for (manual in listOf(null, false, true)) {
+                assertEquals(
+                    ActivityInfo.SCREEN_ORIENTATION_LOCKED,
+                    resolvePlayerRequestedOrientation(largeScreen, manual, screenLocked = true),
+                )
+                assertEquals(
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                    resolvePlayerRequestedOrientation(largeScreen, manual, screenLocked = true, windowManaged = true),
+                )
+                assertEquals(
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                    resolvePlayerRequestedOrientation(largeScreen, manual, windowManaged = true),
+                )
+            }
+        }
     }
 
     @Test

@@ -14,6 +14,9 @@
 package com.vplay.android.ui.player
 
 import android.app.Activity
+import android.content.res.Configuration
+import android.view.OrientationEventListener
+import android.view.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,10 +25,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import com.vplay.android.core.log.Logger
+import com.vplay.android.playback.playbackDisplayOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
@@ -121,17 +126,12 @@ internal fun resolvePlayerFoldableMode(
     }
 }
 
-// 跨内外屏时释放方向锁，同屏旋转和半折保留用户选择。
+// 跨内外屏时清除手动方向，同屏旋转保留用户选择。
 @Composable
-internal fun rememberPlayerOrientationOverride(allowNaturalOrientation: Boolean) =
-    remember(allowNaturalOrientation) { mutableStateOf<Boolean?>(null) }
+internal fun rememberPlayerOrientationOverride(allowNaturalOrientation: Boolean, windowManaged: Boolean = false) =
+    remember(allowNaturalOrientation, windowManaged) { mutableStateOf<Boolean?>(null) }
 
-/**
- * 旋转按钮点击后的手动方向覆盖状态：
- * - 普通直板机：在横屏/竖屏间交替切换；
- * - 折叠屏/大屏：首次点击进入与当前方向相反的手动锁，再次点击复位为 null（UNSPECIFIED），
- *   避免切回竖屏后永久锁死方向而阻断大折叠横放自然进入悬停态。
- */
+/** 手机切换横竖屏，大屏第二次点击恢复系统方向。 */
 internal fun nextManualLandscapeOverride(
     allowNaturalOrientation: Boolean,
     currentEffectiveLandscape: Boolean,
@@ -140,6 +140,34 @@ internal fun nextManualLandscapeOverride(
     null
 } else {
     !currentEffectiveLandscape
+}
+
+// 仅在手动切换后等待手机转到目标方向，避免竖持点横屏后立即弹回。
+@Composable
+internal fun FollowRotationAfterManualTurn(
+    activity: Activity,
+    landscape: Boolean,
+    onAligned: () -> Unit,
+) {
+    LifecycleResumeEffect(activity, landscape) {
+        val listener = object : OrientationEventListener(activity) {
+            override fun onOrientationChanged(orientation: Int) {
+                val rotation = playbackDisplayOf(activity)?.rotation ?: return
+                val horizontal = activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val naturalLandscape = horizontal xor (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270)
+                if (matchesManualOrientation(orientation, naturalLandscape, landscape)) onAligned()
+            }
+        }
+        if (listener.canDetectOrientation()) listener.enable()
+        onPauseOrDispose { listener.disable() }
+    }
+}
+
+internal fun matchesManualOrientation(angle: Int, naturalLandscape: Boolean, landscape: Boolean): Boolean {
+    // 靠近对角线、平放或倒持时保留手动选择。
+    if (angle !in 0..359) return false
+    return if (naturalLandscape == landscape) angle <= 25 || angle >= 335
+    else angle in 65..115 || angle in 245..295
 }
 
 /**
@@ -153,7 +181,7 @@ internal fun shouldResetManualFullscreenOverride(
 
 /**
  * 折叠屏展开态或大屏播放页放开为 UNSPECIFIED（遵守系统自动旋转开关），让大折叠横放即可自然
- * 触发水平折痕进入 Tabletop；直板机与合盖小屏维持默认竖屏。
+ * 触发水平折痕进入 Tabletop；直板机与合盖小屏由播放器独立自动旋转。
  */
 internal fun shouldAllowNaturalPlayerOrientation(
     hasFoldingFeature: Boolean,

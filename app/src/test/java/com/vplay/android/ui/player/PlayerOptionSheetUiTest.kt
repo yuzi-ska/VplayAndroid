@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
@@ -226,6 +227,7 @@ class PlayerOptionSheetUiTest {
         composeRule.onNodeWithText(" / 10:00").assertIsDisplayed()
 
         composeRule.onNodeWithContentDescription("下一集").assertIsDisplayed().assertIsEnabled().performClick()
+        composeRule.onNodeWithContentDescription("锁定操作和屏幕方向").assertIsDisplayed()
         composeRule.onNodeWithTag(PLAYER_LOCK_BUTTON_TAG).performClick()
         composeRule.onNodeWithContentDescription("切换到横屏").performClick()
         composeRule.onNodeWithContentDescription("播放设置").performClick()
@@ -237,6 +239,63 @@ class PlayerOptionSheetUiTest {
         assertTrue(landscapeToggled)
         assertTrue(settingsOpened)
         assertTrue(interactionCount >= 6)
+    }
+
+    @Test
+    fun fullscreenControls_hideRotationAtEndAndInMultiWindowAndRestoreItForReplay() {
+        val player = createMinimalFakePlayer(playWhenReady = false)
+        val ended = mutableStateOf(true)
+        val multiWindow = mutableStateOf(false)
+        val locked = mutableStateOf(false)
+        var rotations = 0
+        composeRule.setContent {
+            MaterialTheme {
+                if (locked.value) {
+                    PlayerScreenLockedOverlay(
+                        onUnlock = { locked.value = false },
+                        isInMultiWindowMode = multiWindow.value,
+                    )
+                } else {
+                    PlayerFullscreenControls(
+                        controller = player,
+                        snapshot = PlayerPlaybackSnapshot(
+                            positionMs = 0L, bufferedMs = 0L, durationMs = 60_000L,
+                            playWhenReady = false, isPlaying = false, seekable = true,
+                            playbackState = if (ended.value) Player.STATE_ENDED else Player.STATE_READY,
+                        ),
+                        hasPreviousInQueue = false,
+                        hasNextInQueue = false,
+                        landscapeFullscreen = false,
+                        rotationButtonContentDescription = "切换到横屏",
+                        isInMultiWindowMode = multiWindow.value,
+                        onLockScreen = { locked.value = true },
+                        onToggleLandscape = { rotations++ },
+                        onOpenSettings = {},
+                        onPlayPrevious = {},
+                        onPlayNext = {},
+                        onCancelPendingAutoNext = {},
+                        onScrubPreviewChanged = {},
+                        onUserInteraction = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(PLAYER_FULLSCREEN_PLAY_PAUSE_TAG).assertIsDisplayed()
+        composeRule.onNodeWithTag(PLAYER_LOCK_BUTTON_TAG).assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("切换到横屏").assertDoesNotExist()
+        composeRule.runOnIdle {
+            ended.value = false
+            multiWindow.value = true
+        }
+        composeRule.onNodeWithContentDescription("切换到横屏").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("锁定操作").performClick()
+        composeRule.onNodeWithContentDescription("解锁操作").performClick()
+        composeRule.runOnIdle { multiWindow.value = false }
+        composeRule.onNodeWithContentDescription("锁定操作和屏幕方向").assertIsDisplayed()
+        assertEquals(0, rotations)
+        composeRule.onNodeWithContentDescription("切换到横屏").performClick()
+        assertEquals(1, rotations)
     }
 
     @Test
@@ -289,6 +348,7 @@ class PlayerOptionSheetUiTest {
             }
         }
 
+        composeRule.onNodeWithContentDescription("解锁操作和屏幕方向").assertIsDisplayed()
         composeRule.onNodeWithTag(PLAYER_UNLOCK_BUTTON_TAG).assertIsDisplayed().performClick()
         assertTrue(unlocked)
     }

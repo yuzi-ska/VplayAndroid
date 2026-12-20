@@ -195,7 +195,7 @@ flowchart TD
 1. **进入播放器**　详情页通过 `PendingPlaybackOptions` 传递媒体源、音轨和字幕选择。首页或列表直接起播时清空上一次预选。
 2. **准备会话**　`PlayerViewModel.load` 消费预选。`EmbyRepositoryImpl.startPlayback` 请求播放信息，允许直放和直接串流，关闭转码。它为流和外挂字幕共用一次内网地址映射，构造 `PlaybackSession`。外链媒体源不附加 Emby 认证头。
 3. **交接媒体**　`registerMediaLaunch` 按本次启动的 `mediaId` 登记会话。`PlayerScreen` 核对指令 token，通过 `EmbyMediaSourceFactory` 构造媒体项，交给 MediaController。章节、标题等信息可以稍后补齐。
-4. **播放和渲染**　`PlaybackService` 持有 ExoPlayer 和 MediaSession。视频由 PlayerView 显示，Compose 负责全屏和悬停播控。字幕选轨、读取和 Cue 渲染分别见[字幕规范](../spec/frontend/subtitle-guidelines.md)。
+4. **播放和渲染**　`PlaybackService` 持有 ExoPlayer 和 MediaSession。视频由 PlayerView 显示，Compose 负责全屏和悬停播控。`PlayerScreen` 按播放状态、窗口、手动方向与防误触锁计算方向。`MainActivity` 忽略退出后或与当前片尾状态不符的请求。字幕选轨、读取和 Cue 渲染分别见[字幕规范](../spec/frontend/subtitle-guidelines.md)。
 5. **上报和退出**　`PlaybackCoordinator` 经 Repository 上报开始、进度与停止。切集前记录旧媒体位置。退出时取消待启动指令，释放会话并恢复当前屏幕的方向策略。
 
 ```mermaid
@@ -208,6 +208,7 @@ flowchart TD
     launch -->|发送起播指令| item["PlayerScreen 核对 token<br/>构造媒体项"]
     connection["rememberPlaybackConnection"] --> controller["MediaController"]
     item -->|设置媒体并准备播放| controller
+    item -->|播放或片尾、窗口状态与方向控制| direction["MainActivity<br/>播放页方向请求"]
     controller -->|播放指令| service["PlaybackService<br/>MediaSession 与 ExoPlayer"]
     service -->|按 mediaId 读取会话| registry
     controller -->|绑定 PlayerView| surface["PlayerVideoSurface<br/>视频画面与字幕 Cue"]
@@ -253,7 +254,7 @@ flowchart TD
 | ISO 块缓存和预读 | BlurayIsoSession | 每次准备媒体源时创建。最后一个片段关闭时回收当前响应和预读，释放媒体源时取消在途请求 |
 | 直出 M2TS 的 PCR 索引 | M2tsFraming | 先扫尾时暂存原始时钟，读到片头原点后并入索引。同一媒体源的跳转和重试共用，最多 8192 个点。切源时重建，不写入磁盘 |
 | 本集弹幕与请求 | PlayerDanmakuController | 关闭时取消请求，重新开启可复用本集结果。切集时忽略旧结果，退出时清理 |
-| 播控可见性、手动方向锁 | PlayerScreen | 方向策略变化时释放手动方向锁 |
+| 播控可见性、防误触和播放方向 | PlayerScreen | 手机默认跟随传感器，手动切换后仅在前台等待设备转到目标方向。全屏锁定当前方向，系统分屏只锁触控。解锁、切换内外屏、进入系统管理的窗口或片尾时清除手动选择。片尾按当前显示区更新方向，重播恢复播放策略 |
 | 实际播放、系统媒体控制 | PlaybackService | 跟随 MediaSessionService，按媒体项和账号绑定进度上报 |
 
 > **必须** 外部服务、数据存储、组件依赖、播放流程或错误处理变更时，更新本文对应的 Mermaid 图和[回归入口](vplay.evidence.md)。同一组件出现在多张图中时，逐图核对其职责和调用方向。
