@@ -25,10 +25,11 @@ internal class BlurayTsPayloadReaderFactory(
     private val clipped: Boolean = false,
 ) : TsPayloadReader.Factory {
     private val standard = DefaultTsPayloadReaderFactory()
-    // CLPI 的随机访问点可指向非 IDR 的 I 图像；不能等待下一次 IDR 才让硬解开始。
-    // 蓝光已有 AUD，不启用额外的访问单元拆分。
-    private val hdmv = DefaultTsPayloadReaderFactory(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS or
-        if (clipped) DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES else 0)
+    // 蓝光开放 GOP 的 I 帧也可作为跳转起点，等待下一帧 IDR 可能耗尽缓冲。
+    private val hdmv = DefaultTsPayloadReaderFactory(
+        DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS or
+            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES,
+    )
     private val subtitles = subtitleStreams.filterNot { it.isExternal }
     private var audioOrdinal = 0
     private var subtitleOrdinal = 0

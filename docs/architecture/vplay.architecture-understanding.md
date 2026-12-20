@@ -111,6 +111,14 @@ flowchart TD
     source -->|读取地址和可选令牌| settings
     source -->|匹配并加载弹幕| comments["第三方弹幕服务"]
     service -->|加载媒体流| emby["Emby Server"]
+    service -->|直出 M2TS| packets["M2tsDataSource"]
+    packets -->|暂存先到的片尾时钟，按片头归一化| index["M2tsPcrIndex"]
+    seeker["M2tsSeekExtractor"] -->|查询与校正| index
+    seeker -->|解包或回退搜索| ts["Media3 TsExtractor"]
+    service -->|直出流定位| seeker
+    service -->|未加密蓝光 ISO| iso["BlurayIsoMediaSource"]
+    iso -->|UDF 块读取| ranges["BlurayIsoSession<br/>BlurayRangeReader"]
+    ranges -->|预读或等待超时后同步取块| emby
     service -.->|外链条目| external["外链媒体源"]
     service -->|解码与系统媒体控制| android["Android 平台"]
     service -->|按媒体项绑定上报| progress["PlaybackCoordinator"]
@@ -119,6 +127,12 @@ flowchart TD
 ```
 
 页面、`PlayerViewModel` 和 `PlaybackCoordinator` 通过 `EmbyRepository` 访问媒体数据。`EmbyRepositoryImpl` 通过 `EmbyApi` 访问媒体库和播放接口。封面请求只向可信来源发送认证头。
+
+未加密蓝光 ISO 通过 HTTP Range 读取镜像，libbluray 与 libudfread 解析目录、播放列表和索引。正片读取按需返回字节，顺序播放时提前请求下一段。换块等待预读超过 500 ms 时，取消预读并同步读取相同区间。退出会唤醒等待线程并阻止补读。拖动时复用索引和已保留的目录块。详见[蓝光播放规范](../spec/frontend/bluray-playback-guidelines.md)。
+
+Emby 直接提供主片 M2TS 时，`M2tsDataSource` 检测 192 字节包，`M2tsPacketReader` 剥离前缀并按 188 字节逻辑地址记录 PCR。`M2tsSeekExtractor` 先查本次播放的索引，未命中时在 Loader 内按需插值校正。时钟异常、定位没有进展或用完 4 次探测预算时回退到 Media3 搜索。普通 TS 使用默认提取器，ISO 按 CLPI 定位。
+
+直出 M2TS 和 ISO 片段共用 `BlurayTsPayloadReaderFactory`，跳转后可从 H.264 非 IDR 的 I 帧恢复。主片流本身不提供 BDMV 目录导航。
 
 `SettingsViewModel` 分开接收 Dandan API 地址和用户令牌。`PlayerDanmakuController` 重新开启弹幕时优先复用本集已匹配的结果。需要加载时，`AppContainer` 装配的 `DanmakuSource` 从 `SettingsStore` 读取配置，再由 `DandanplayDanmakuSource` 发起请求。未配置时提示设置入口，关闭或切集时取消请求。回写前核对条目 ID。
 
@@ -236,6 +250,8 @@ flowchart TD
 | 更新检查、下载和安装提示 | ReleaseUpdateViewModel | 登录页或主导航页显示。下载任务跟随应用根界面的 ViewModel，关闭弹窗取消未完成下载 |
 | 播放条目、起播指令、错误 | PlayerViewModel | 随播放页面管理，切集时核对目标条目和请求代次 |
 | 会话登记与回收 | PlaybackSessionRegistry | 每次起播使用独立的 mediaId。未交接的会话由 ViewModel 清理，已接管的会话由 PlaybackService 回收 |
+| ISO 块缓存和预读 | BlurayIsoSession | 每次准备媒体源时创建。最后一个片段关闭时回收当前响应和预读，释放媒体源时取消在途请求 |
+| 直出 M2TS 的 PCR 索引 | M2tsFraming | 先扫尾时暂存原始时钟，读到片头原点后并入索引。同一媒体源的跳转和重试共用，最多 8192 个点。切源时重建，不写入磁盘 |
 | 本集弹幕与请求 | PlayerDanmakuController | 关闭时取消请求，重新开启可复用本集结果。切集时忽略旧结果，退出时清理 |
 | 播控可见性、手动方向锁 | PlayerScreen | 方向策略变化时释放手动方向锁 |
 | 实际播放、系统媒体控制 | PlaybackService | 跟随 MediaSessionService，按媒体项和账号绑定进度上报 |

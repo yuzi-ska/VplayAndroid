@@ -22,7 +22,9 @@
 | 折叠屏与方向锁 | `resolvePlayerFoldableMode`、`rememberPlayerOrientationOverride` | `PlayerFoldablePostureTest`、`PlayerOrientationOverrideTest` |
 | 字幕选择、跳转和渲染 | `resolvePreferredSubtitleOption`、`ExternalSubtitleParserFactory`、`renderSubtitleCues` | `PlayerTrackOptionsTest`、`ExternalSubtitleParserTest`、设备上的 `SubtitleCueLayoutTest` |
 | 杜比视界判定与播放错误 | `blockedDolbyVision`、`onVideoPathFailure`、`playbackErrorOf` | `VideoTrackDiagnosticTest`、`PlayerViewModelTest` |
-| 蓝光原盘读取 | `BlurayIsoMediaSource`、`M2tsDataSource` | `BlurayIsoTest`、`M2tsRangeTest`、`BlurayTrackMappingTest` |
+| ISO 目录缓存、按需读取、预读超时与取消 | `BlurayIsoMediaSource`、`BlurayIsoSession`、`BlurayRangeReader` | `BlurayIsoTest` 的排队、晚到响应和阻塞取消用例、[原盘实测步骤](../spec/frontend/bluray-playback-guidelines.md#读取与时间轴回归契约) |
+| 直出 M2TS 与 ISO 片段的跳转、同步帧和轨道映射 | `M2tsDataSource`、`BlurayTsPayloadReaderFactory`、`BlurayClipExtractor`、`bindBlurayIsoStreamFormat` | `M2tsRangeTest`、`BlurayH264SeekTest`、`BlurayTrackMappingTest` |
+| Emby 蓝光条目的文件可读性与主片定位 | `EmbyMediaSourceFactory`、`M2tsPacketReader`、`M2tsPcrIndex`、`M2tsSeekExtractor` | [原盘接口核验](../spec/frontend/bluray-playback-guidelines.md#bdmv-与主片流的核验)、`M2tsSeekExtractorTest`、`BlurayTimestampSearchTest`、[定位实验](../spec/frontend/bluray-playback-guidelines.md#直出-m2ts-的定位实验) |
 
 ## 复验
 

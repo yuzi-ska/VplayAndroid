@@ -477,11 +477,15 @@ object EmbyMediaSourceFactory {
                 val framing = M2tsFraming()
                 val dataSource = createDynamicDataSourceFactory(context, okHttpClient, { mediaItem.mediaId }, framing)
                 val extractors = ExtractorsFactory {
-                    if (framing.packetSize == 192) arrayOf(TsExtractor(
-                        TsExtractor.MODE_SINGLE_PMT, 0, DefaultSubtitleParserFactory(), TimestampAdjuster(0),
-                        BlurayTsPayloadReaderFactory(framing, session.audioStreams, session.subtitleStreams),
-                        BLURAY_TIMESTAMP_SEARCH_BYTES,
-                    )) else DefaultExtractorsFactory().createExtractors()
+                    if (framing.packetSize == 192) {
+                        val clock = TimestampAdjuster(0)
+                        val ts = TsExtractor(
+                            TsExtractor.MODE_SINGLE_PMT, 0, DefaultSubtitleParserFactory(), clock,
+                            BlurayTsPayloadReaderFactory(framing, session.audioStreams, session.subtitleStreams),
+                            BLURAY_TIMESTAMP_SEARCH_BYTES,
+                        )
+                        arrayOf(M2tsSeekExtractor(ts, framing.index, clock))
+                    } else DefaultExtractorsFactory().createExtractors()
                 }
                 val factory = DefaultMediaSourceFactory(dataSource, extractors)
                     .setSubtitleParserFactory(subtitleParsers)

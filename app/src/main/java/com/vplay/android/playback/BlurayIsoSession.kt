@@ -5,11 +5,17 @@ import androidx.media3.common.ParserException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.EOFException
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** 创建时间：2026-10-08 14:30:00。单个媒体源拥有镜像缓存和 native 上下文，数据源只借用文件句柄。 */
@@ -56,6 +62,7 @@ internal class BlurayIsoSession(client: OkHttpClient, url: String, headers: Map<
         nativeCloseFile(file)
         files--
         check(files >= 0)
+        if (files == 0) ranges.closeStream()
         closeIfUnused()
     }
 
@@ -68,6 +75,7 @@ internal class BlurayIsoSession(client: OkHttpClient, url: String, headers: Map<
     fun close() {
         ranges.cancel()
         synchronized(lock) {
+            ranges.closeStream()
             released = true
             closeIfUnused()
         }
@@ -104,7 +112,7 @@ internal class BlurayIsoSession(client: OkHttpClient, url: String, headers: Map<
     }
 }
 
-/** 固定 4 MiB 缓存；发现阶段按 256 KiB 合并相邻元数据，播放阶段批量读取，禁止从文件头补读。 */
+/** 目录索引与正片复用 4 MiB 缓存。会话锁串行读写，取消可从其他线程发起。 */
 internal class BlurayRangeReader(
     private val client: OkHttpClient,
     private val url: String,
@@ -114,7 +122,13 @@ internal class BlurayRangeReader(
     private var start = -1L
     private var size = 0
     private var total = -1L
-    // libbluray 会在目录、MPLS 与 CLPI 间往返；固定槽复用同一块 4 MiB 内存。
+    private var currentResponse: Response? = null
+    private var windowLength = 0
+    private var streamCapacity = cache.size
+    private var pinnedStart = -1L
+    private var pinnedSize = 0
+    private var firstStreamRead = false
+    @Volatile private var ahead: Prefetch? = null
     private val metadataStarts = LongArray(cache.size / METADATA_BLOCK_BYTES) { -1 }
     private val metadataSizes = IntArray(metadataStarts.size)
     private var nextSlot = 0
@@ -123,93 +137,224 @@ internal class BlurayRangeReader(
     var streaming = false
         set(value) {
             if (field != value) {
-                start = -1
-                size = 0
-                metadataStarts.fill(-1)
-                metadataSizes.fill(0)
+                closeStream()
+                if (!value) metadataStarts.fill(-1)
+                firstStreamRead = value
+                streamCapacity = cache.size
+                pinnedStart = -1
+                pinnedSize = 0
                 nextSlot = 0
                 field = value
             }
         }
 
     fun probe() {
-        fill(0)
+        fillMetadata(0)
         if (total <= 0 || total % 2048 != 0L) throw IOException("Blu-ray ISO has an invalid image size")
     }
 
     fun read(position: Long, length: Int, target: ByteBuffer) {
         if (position < 0 || length < 0 || length > target.remaining() ||
             position > total - length) throw EOFException("UDF block read exceeds the ISO image")
+        if (streaming && length > 0) {
+            checkOpen()
+            if (firstStreamRead) pinFileEntry(position, length)
+            if (pinnedSize > 0 && position >= pinnedStart && position + length <= pinnedStart + pinnedSize) {
+                target.put(cache, streamCapacity + (position - pinnedStart).toInt(), length)
+                return
+            }
+        }
         var current = position
         var remaining = length
         while (remaining > 0) {
-            if (cancelled.get()) throw IOException("Blu-ray read cancelled")
-            val slot = if (streaming) {
-                if (current < start || current >= start + size) fill(current)
-                0
+            checkOpen()
+            val count = if (streaming) {
+                readStream(current, remaining, target)
             } else {
-                val found = metadataStarts.indexOf(current / METADATA_BLOCK_BYTES * METADATA_BLOCK_BYTES)
-                if (found >= 0) found else fill(current)
+                val aligned = current / METADATA_BLOCK_BYTES * METADATA_BLOCK_BYTES
+                val slot = metadataStarts.indexOf(aligned).takeIf { it >= 0 } ?: fillMetadata(aligned)
+                val offset = (current - aligned).toInt()
+                val n = minOf(remaining, metadataSizes[slot] - offset)
+                target.put(cache, slot * METADATA_BLOCK_BYTES + offset, n)
+                n
             }
-            val rangeStart = if (streaming) start else metadataStarts[slot]
-            val rangeSize = if (streaming) size else metadataSizes[slot]
-            val offset = (current - rangeStart).toInt()
-            val count = minOf(remaining, rangeSize - offset)
-            target.put(cache, if (streaming) offset else slot * METADATA_BLOCK_BYTES + offset, count)
             current += count
             remaining -= count
         }
     }
 
-    private fun fill(position: Long): Int {
-        if (cancelled.get()) throw IOException("Blu-ray read cancelled")
-        val alignment = if (streaming) 1024 * 1024 else METADATA_BLOCK_BYTES
-        val nextStart = position / alignment * alignment
-        val count = if (total < 0) alignment else minOf(
-            if (streaming) cache.size.toLong() else alignment.toLong(), total - nextStart).toInt()
-        if (count <= 0) throw EOFException("ISO read exceeds image")
-        val end = nextStart + count - 1
-        val request = Request.Builder().url(url).apply { headers.forEach { (key, value) -> header(key, value) } }
-            .header("Accept-Encoding", "identity").header("Range", "bytes=$nextStart-$end").build()
-        val active = client.newCall(request)
-        val slot = if (streaming) 0 else nextSlot.also { nextSlot = (nextSlot + 1) % metadataStarts.size }
-        val cacheOffset = if (streaming) 0 else slot * alignment
-        // 新响应会复用这块内存；失败后不能把部分覆盖的数据当成旧缓存命中。
-        start = -1
-        size = 0
-        metadataStarts[slot] = -1
-        metadataSizes[slot] = 0
-        call = active
-        try {
-            if (cancelled.get()) active.cancel()
-            active.execute().use { response ->
-                if (!response.isSuccessful) throw IOException("ISO range request failed: HTTP ${response.code}")
-                val match = response.header("Content-Range")?.let(CONTENT_RANGE::matchEntire)
-                val imageSize = match?.groupValues?.get(3)?.toLongOrNull()
-                if (response.code != 206 || match == null || match.groupValues[1].toLongOrNull() != nextStart ||
-                    match.groupValues[2].toLongOrNull() != end || imageSize == null || imageSize <= end ||
-                    (total >= 0 && imageSize != total)) {
-                    throw IOException("ISO source did not honor the requested byte range")
-                }
-                total = imageSize
-                val input = response.body.byteStream()
-                var read = 0
-                while (read < count) {
-                    val n = input.read(cache, cacheOffset + read, count - read)
-                    if (n < 0) throw EOFException("Truncated ISO range response")
-                    if (n == 0) throw IOException("ISO range response made no progress")
-                    read += n
-                }
-                if (streaming) { start = nextStart; size = count }
-                else { metadataStarts[slot] = nextStart; metadataSizes[slot] = count }
-            }
-        } finally { call = null }
-        return slot
+    // 首次打开片段若命中发现阶段的 UDF 目录块，留在缓存末尾，Seek 重开文件可直接复用。
+    private fun pinFileEntry(position: Long, length: Int) {
+        firstStreamRead = false
+        val aligned = position / METADATA_BLOCK_BYTES * METADATA_BLOCK_BYTES
+        val slot = metadataStarts.indexOf(aligned)
+        if (slot < 0 || position + length > aligned + metadataSizes[slot]) return
+        streamCapacity = cache.size - METADATA_BLOCK_BYTES
+        pinnedStart = aligned
+        pinnedSize = metadataSizes[slot]
+        cache.copyInto(cache, streamCapacity, slot * METADATA_BLOCK_BYTES, slot * METADATA_BLOCK_BYTES + pinnedSize)
     }
 
-    fun cancel() { cancelled.set(true); call?.cancel() }
+    private fun fillMetadata(position: Long): Int {
+        val count = if (total < 0) METADATA_BLOCK_BYTES else minOf(METADATA_BLOCK_BYTES.toLong(), total - position).toInt()
+        val slot = nextSlot
+        nextSlot = (slot + 1) % metadataStarts.size
+        metadataStarts[slot] = -1
+        try {
+            openRange(position, count).use { readFully(it, slot * METADATA_BLOCK_BYTES, count) }
+            metadataStarts[slot] = position
+            metadataSizes[slot] = count
+            return slot
+        } finally { call = null }
+    }
+
+    // 只等到本次 UDF 请求的末尾。响应留给后续连续读，已到达的部分可直接回读。
+    private fun readStream(position: Long, length: Int, target: ByteBuffer): Int {
+        try {
+            if (position < start || position >= start + windowLength ||
+                position > start + size + METADATA_BLOCK_BYTES || call?.isCanceled() == true) {
+                closeWindow()
+                start = position
+                windowLength = minOf(streamCapacity.toLong(), total - start).toInt()
+                currentResponse = openRange(start, windowLength)
+            }
+            val offset = (position - start).toInt()
+            val count = minOf(length, windowLength - offset)
+            val required = offset + count
+            if (required > size) {
+                readFully(checkNotNull(currentResponse), size, required - size)
+                size = required
+                if (size == windowLength) {
+                    currentResponse?.close()
+                    currentResponse = null
+                    call = null
+                }
+                val next = start + windowLength
+                if (ahead == null && size >= streamCapacity * 3 / 4 && size < windowLength && next < total) {
+                    val pending = Prefetch(next, newCall(next, minOf(streamCapacity.toLong(), total - next).toInt()))
+                    ahead = pending
+                    checkOpen()
+                    pending.call.enqueue(pending)
+                }
+            }
+            checkOpen()
+            target.put(cache, offset, count)
+            return count
+        } catch (e: Exception) {
+            closeStream()
+            throw e
+        }
+    }
+
+    private fun readFully(response: Response, offset: Int, count: Int) {
+        val source = response.body.source()
+        var read = 0
+        while (read < count) {
+            checkOpen()
+            val n = source.read(cache, offset + read, count - read)
+            if (n < 0) throw EOFException("Truncated ISO range response")
+            if (n == 0) throw IOException("ISO range response made no progress")
+            read += n
+        }
+    }
+
+    private fun newCall(position: Long, count: Int): Call {
+        val end = position + count - 1
+        val request = Request.Builder().url(url).apply { headers.forEach { (key, value) -> header(key, value) } }
+            .header("Accept-Encoding", "identity").header("Range", "bytes=$position-$end").build()
+        return client.newCall(request)
+    }
+
+    private fun openRange(position: Long, count: Int): Response {
+        checkOpen()
+        val pending = ahead?.takeIf { it.position == position && !it.call.isCanceled() }
+        val response = pending?.take()?.also { call = pending.call } ?: run {
+            ahead?.discard()
+            checkOpen()
+            val active = newCall(position, count)
+            call = active
+            checkOpen()
+            active.execute()
+        }
+        ahead = null
+        try {
+            checkOpen()
+            if (!response.isSuccessful) throw IOException("ISO range request failed: HTTP ${response.code}")
+            val match = response.header("Content-Range")?.let(CONTENT_RANGE::matchEntire)
+            val imageSize = match?.groupValues?.get(3)?.toLongOrNull()
+            val end = position + count - 1
+            if (response.code != 206 || match == null || match.groupValues[1].toLongOrNull() != position ||
+                match.groupValues[2].toLongOrNull() != end || imageSize == null || imageSize <= end ||
+                (total >= 0 && imageSize != total)) {
+                throw IOException("ISO source did not honor the requested byte range")
+            }
+            val declared = response.body.contentLength()
+            if (declared >= 0 && declared != count.toLong()) throw EOFException("Invalid ISO range length")
+            total = imageSize
+            return response
+        } catch (e: Exception) {
+            response.close()
+            throw e
+        }
+    }
+
+    private fun checkOpen() {
+        if (cancelled.get()) throw IOException("Blu-ray read cancelled")
+    }
+
+    private fun closeWindow() {
+        call?.cancel()
+        currentResponse?.close()
+        currentResponse = null
+        call = null
+        start = -1
+        size = 0
+        windowLength = 0
+    }
+
+    fun closeStream() {
+        ahead?.discard()
+        ahead = null
+        closeWindow()
+    }
+
+    fun cancel() {
+        cancelled.set(true)
+        call?.cancel()
+        ahead?.cancel()
+    }
+
+    // 仅提前建立一个响应，缓存仍由串行读取线程写入。
+    private class Prefetch(val position: Long, val call: Call) : Callback {
+        private val response = CompletableFuture<Response>()
+        override fun onFailure(call: Call, e: IOException) { response.completeExceptionally(e) }
+        override fun onResponse(call: Call, response: Response) {
+            if (!this.response.complete(response)) response.close()
+        }
+        fun take(): Response? = try {
+            // OkHttp 的异步 callTimeout 不含调度排队时间。换块时限制等待，超时改走同步读取。
+            response.get(PREFETCH_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            null
+        } catch (e: ExecutionException) {
+            throw IOException("ISO prefetch failed", e.cause)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IOException("ISO prefetch interrupted", e)
+        }
+        fun cancel() {
+            call.cancel()
+            // 即使还在 OkHttp 队列中，也立即唤醒等待换块的读取线程。
+            response.completeExceptionally(IOException("Blu-ray read cancelled"))
+        }
+        fun discard() {
+            cancel()
+            response.thenAccept { it.close() }
+        }
+    }
 
     private companion object {
+        const val PREFETCH_WAIT_MS = 500L
         const val METADATA_BLOCK_BYTES = 256 * 1024
         val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+)", RegexOption.IGNORE_CASE)
     }

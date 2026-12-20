@@ -11,6 +11,7 @@
 
 ## 容易出错的地方
 
+- **蓝光定位**　直出 M2TS 在去掉前缀后的 188 字节地址上建 PCR 索引，HTTP Range 使用 192 字节包地址。ISO 仍按 CLPI 定位。调整 Media3 后复验连续跳转、回到片头和原搜索回退，见[蓝光定位规范](docs/spec/frontend/bluray-playback-guidelines.md#直出-m2ts-的定位实验)。
 - **弹幕授权**　地址和用户令牌分开填写。修改地址会清空旧令牌。旧版保存的完整地址仍可用，不能把最后一段路径直接当成令牌。改动后跑 `ServiceSettingsTest` 和 `DandanplayDanmakuSourceTest`，核对[接口路径](docs/danmaku-api.md)。
 - **切集和媒体信息刷新**　同一条目的标题或封面刷新要保留选轨和播放错误。切换条目时再清除旧错误。用 `PlayerViewModelTest` 检查晚到的回调和重试位置。
 - **字幕排查**　先确认选中的轨道，再核对 Cue 文本和实际画面。三步分别检查，详见[字幕规范](docs/spec/frontend/subtitle-guidelines.md)。

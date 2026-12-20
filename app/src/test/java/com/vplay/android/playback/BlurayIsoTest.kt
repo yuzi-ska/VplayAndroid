@@ -6,11 +6,14 @@ import android.content.ContextWrapper
 import com.vplay.android.domain.model.PlaybackSession
 import com.vplay.android.domain.model.PlayMethod
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -18,13 +21,17 @@ import org.junit.Test
 import java.io.EOFException
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 class BlurayIsoTest {
     private val server = MockWebServer()
     private val client = OkHttpClient.Builder().retryOnConnectionFailure(false).readTimeout(2, TimeUnit.SECONDS).build()
     private val imageSize = 24L * 1024 * 1024 * 1024
+    private val readers = mutableListOf<BlurayRangeReader>()
+    private val window = 4 * 1024 * 1024
     @Before fun start() {
         server.start()
         server.dispatcher = object : Dispatcher() {
@@ -37,12 +44,15 @@ class BlurayIsoTest {
         }
     }
     @After fun stop() {
+        readers.forEach { it.cancel(); it.closeStream() }
         client.dispatcher.cancelAll()
         server.shutdown()
         client.connectionPool.evictAll()
         client.dispatcher.executorService.shutdownNow()
     }
-    private fun reader() = BlurayRangeReader(client, server.url("/original.iso").toString(), mapOf("X-Emby-Token" to "test-token"))
+    private fun reader(http: OkHttpClient = client) =
+        BlurayRangeReader(http, server.url("/original.iso").toString(), mapOf("X-Emby-Token" to "test-token"))
+            .also(readers::add)
 
     @Test fun staticIsoMarkedAsDirectStreamStillUsesTheNativeDiscSource() {
         for (method in listOf(PlayMethod.DirectPlay, PlayMethod.DirectStream)) {
@@ -123,7 +133,279 @@ class BlurayIsoTest {
         server.takeRequest()
         reader.streaming = true
         reader.read(imageSize - 2048, 2048, ByteBuffer.allocate(2048))
-        assertEquals("bytes=${imageSize - 1024 * 1024}-${imageSize - 1}", server.takeRequest().getHeader("Range"))
+        assertEquals("bytes=${imageSize - 2048}-${imageSize - 1}", server.takeRequest().getHeader("Range"))
+    }
+
+    @Test fun smallReadConsumesOnlyTheRequestedPrefixAndReusesIt() {
+        var consumed = 0L
+        val http = client.newBuilder().addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val body = response.body
+            response.newBuilder().body(object : ResponseBody() {
+                private val counted = object : ForwardingSource(body.source()) {
+                    override fun read(sink: Buffer, byteCount: Long) =
+                        super.read(sink, byteCount).also { if (it > 0) consumed += it }
+                }.buffer()
+                override fun contentType() = body.contentType()
+                override fun contentLength() = body.contentLength()
+                override fun source() = counted
+            }).build()
+        }.build()
+        val reader = reader(http)
+        reader.probe()
+        server.takeRequest()
+        reader.streaming = true
+        consumed = 0
+        val start = 10L * window + 786432
+        val target = ByteBuffer.allocate(48 * 1024)
+        reader.read(start, target.capacity(), target)
+        assertTrue(consumed in target.capacity().toLong()..65536L)
+        assertEquals("bytes=$start-${start + window - 1}", server.takeRequest().getHeader("Range"))
+        val before = consumed
+        target.clear()
+        reader.read(start + 2048, 2048, target)
+        assertEquals(before, consumed)
+        assertEquals(2, server.requestCount)
+        assertEquals(((start + 2048) % 251).toByte(), target.array()[0])
+    }
+
+    @Test fun sequentialReadWarmsOneRangeAndReusesItAcrossBoundary() {
+        val reader = reader()
+        reader.probe()
+        server.takeRequest()
+        reader.streaming = true
+        val first = 8L * window
+        reader.read(first, window * 3 / 4, ByteBuffer.allocate(window * 3 / 4))
+        server.takeRequest()
+        val next = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("bytes=${first + window}-${first + 2 * window - 1}", next.getHeader("Range"))
+        assertEquals("test-token", next.getHeader("X-Emby-Token"))
+        val bytes = ByteBuffer.allocate(window / 4 + 2048)
+        val pos = first + window * 3 / 4
+        reader.read(pos, bytes.capacity(), bytes)
+        assertEquals(3, server.requestCount)
+        assertArrayEquals(ByteArray(bytes.capacity()) { ((pos + it) % 251).toByte() }, bytes.array())
+    }
+
+    @Test fun jumpDropsOldPrefetchAndLastFileCloseAllowsReopening() {
+        val reader = reader()
+        reader.probe()
+        reader.streaming = true
+        reader.read(0, window * 3 / 4, ByteBuffer.allocate(window * 3 / 4))
+        repeat(3) { assertNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
+        val dest = imageSize - 2L * window
+        val bytes = ByteBuffer.allocate(2048)
+        reader.read(dest, 2048, bytes)
+        assertEquals("bytes=$dest-${dest + window - 1}", server.takeRequest().getHeader("Range"))
+        assertEquals((dest % 251).toByte(), bytes.array()[0])
+        reader.closeStream()
+        bytes.clear()
+        reader.read(window.toLong(), 2048, bytes)
+        assertEquals((window % 251).toByte(), bytes.array()[0])
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test fun truncatedStreamingBodyInvalidatesPreviouslyReadPrefix() {
+        val reader = reader()
+        reader.probe()
+        reader.streaming = true
+        val normal = server.dispatcher
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(206)
+                .setHeader("Content-Range", "bytes $window-${2 * window - 1}/$imageSize")
+                .setChunkedBody(Buffer().write(ByteArray(2048) { 42 }), 2048)
+        }
+        val bytes = ByteBuffer.allocate(2048)
+        reader.read(window.toLong(), 2048, bytes)
+        assertEquals(42.toByte(), bytes.array()[0])
+        bytes.clear()
+        assertThrows(EOFException::class.java) { reader.read(window + 2048L, 2048, bytes) }
+        server.dispatcher = normal
+        reader.read(window.toLong(), 2048, bytes)
+        assertEquals((window % 251).toByte(), bytes.array()[0])
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun reopeningClipReusesItsDirectoryBlockAfterSeveralMediaWindows() {
+        val reader = reader()
+        reader.probe()
+        val entry = 832L * 1024
+        val bytes = ByteBuffer.allocate(2048)
+        reader.read(entry, 2048, bytes)
+        reader.streaming = true
+        bytes.clear()
+        reader.read(entry, 2048, bytes)
+        assertEquals(2, server.requestCount)
+        repeat(2) { server.takeRequest() }
+        val first = 5L * window
+        val media = ByteBuffer.allocate(window)
+        reader.read(first, window, media)
+        val capacity = window - 256 * 1024
+        assertEquals("bytes=$first-${first + capacity - 1}", server.takeRequest().getHeader("Range"))
+        assertEquals("bytes=${first + capacity}-${first + 2 * capacity - 1}", server.takeRequest().getHeader("Range"))
+        assertArrayEquals(ByteArray(window) { ((first + it) % 251).toByte() }, media.array())
+        reader.closeStream()
+        bytes.clear()
+        reader.read(entry, 2048, bytes)
+        assertArrayEquals(ByteArray(2048) { ((entry + it) % 251).toByte() }, bytes.array())
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun malformedPrefetchCannotSupplyAnyBytes() {
+        val reader = reader()
+        reader.probe()
+        reader.streaming = true
+        val normal = server.dispatcher
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.getHeader("Range")!!.startsWith("bytes=$window-")) {
+                    return MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes $window-${2 * window - 1}/${imageSize + 2048}")
+                        .setBody(Buffer().write(ByteArray(window)))
+                }
+                return normal.dispatch(request)
+            }
+        }
+        val chunk = window / 4
+        repeat(4) { reader.read(it.toLong() * chunk, chunk, ByteBuffer.allocate(chunk)) }
+        val bytes = ByteBuffer.allocate(2048)
+        val error = assertThrows(IOException::class.java) { reader.read(window.toLong(), 2048, bytes) }
+        assertEquals("ISO source did not honor the requested byte range", error.message)
+        assertEquals(0, bytes.position())
+        server.dispatcher = normal
+        reader.read(window.toLong(), 2048, bytes)
+        assertEquals((window % 251).toByte(), bytes.array()[0])
+    }
+
+    private fun withQueuedPrefetch(test: (BlurayRangeReader) -> Unit) {
+        client.dispatcher.maxRequestsPerHost = 1
+        val occupied = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val blocker = client.newCall(okhttp3.Request.Builder().url(server.url("/busy"))
+            .header("Range", "bytes=0-2047").build())
+        blocker.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) = Unit
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                response.close()
+                occupied.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+        })
+        try {
+            assertTrue(occupied.await(2, TimeUnit.SECONDS))
+            val reader = reader()
+            reader.probe()
+            reader.streaming = true
+            val chunk = window / 4
+            repeat(4) { reader.read(it.toLong() * chunk, chunk, ByteBuffer.allocate(chunk)) }
+            assertEquals(1, client.dispatcher.queuedCallsCount())
+            test(reader)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun queuedPrefetchFallsBackToSynchronousRange() = withQueuedPrefetch { reader ->
+        val pending = client.dispatcher.queuedCalls().single()
+        val target = ByteBuffer.allocate(2048)
+        val work = FutureTask { reader.read(window.toLong(), target.capacity(), target) }
+        Thread(work).start()
+        try {
+            work.get(2, TimeUnit.SECONDS)
+            assertTrue(pending.isCanceled())
+            assertArrayEquals(ByteArray(2048) { ((window + it) % 251).toByte() }, target.array())
+            assertEquals(4, server.requestCount)
+        } finally {
+            reader.cancel()
+        }
+    }
+
+    @Test fun latePrefetchIsClosedAndCannotReplaceSynchronousData() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val http = client.newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = chain.proceed(request)
+            if (request.header("Range")?.startsWith("bytes=$window-") != true || entered.count == 0L) {
+                return@addInterceptor response
+            }
+            entered.countDown()
+            val body = response.body
+            val delayed = object : ResponseBody() {
+                private val tracked = object : ForwardingSource(body.source()) {
+                    override fun close() {
+                        try { super.close() } finally { closed.countDown() }
+                    }
+                }.buffer()
+                override fun contentType() = body.contentType()
+                override fun contentLength() = body.contentLength()
+                override fun source() = tracked
+            }
+            release.await(5, TimeUnit.SECONDS)
+            response.newBuilder().body(delayed).build()
+        }.build()
+        val reader = reader(http)
+        try {
+            reader.probe()
+            reader.streaming = true
+            repeat(4) { reader.read(it.toLong() * window / 4, window / 4, ByteBuffer.allocate(window / 4)) }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            val bytes = ByteBuffer.allocate(4096)
+            reader.read(window.toLong(), 2048, bytes)
+            release.countDown()
+            assertTrue(closed.await(2, TimeUnit.SECONDS))
+            reader.read(window + 2048L, 2048, bytes)
+            assertArrayEquals(ByteArray(4096) { ((window + it) % 251).toByte() }, bytes.array())
+            assertEquals(4, server.requestCount)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    private fun assertCancelWhileWaiting(reader: BlurayRangeReader) {
+        val work = FutureTask {
+            assertThrows(IOException::class.java) { reader.read(window.toLong(), 2048, ByteBuffer.allocate(2048)) }
+        }
+        val worker = Thread(work)
+        worker.start()
+        try {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            // 该线程只有换块时的 Future.get 会进入限时等待。
+            while (worker.state != Thread.State.TIMED_WAITING && !work.isDone &&
+                System.nanoTime() < deadline) Thread.sleep(1)
+            assertEquals(Thread.State.TIMED_WAITING, worker.state)
+            reader.cancel()
+            val error = work.get(1, TimeUnit.SECONDS)
+            assertTrue("expected exceptional completion, not timeout fallback", error.cause is IOException)
+            assertThrows(IOException::class.java) { reader.read(0, 2048, ByteBuffer.allocate(2048)) }
+        } finally {
+            reader.cancel()
+            worker.join(2000)
+        }
+    }
+
+    @Test fun cancelUnblocksQueuedPrefetchWithoutOpeningAnotherRange() = withQueuedPrefetch { reader ->
+        assertCancelWhileWaiting(reader)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun cancelUnblocksPendingWindowAndPreventsFurtherReads() {
+        val reader = reader()
+        reader.probe()
+        reader.streaming = true
+        val normal = server.dispatcher
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.getHeader("Range")!!.startsWith("bytes=$window-")) {
+                    MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
+                } else normal.dispatch(request)
+        }
+        val chunk = window / 4
+        repeat(4) { reader.read(it.toLong() * chunk, chunk, ByteBuffer.allocate(chunk)) }
+        repeat(3) { assertNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
+        assertCancelWhileWaiting(reader)
+        assertEquals(3, server.requestCount)
     }
 
     @Test(expected = EOFException::class) fun blockReadPastTheImageFails() {

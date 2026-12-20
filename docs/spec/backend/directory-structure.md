@@ -39,7 +39,10 @@ app/src/main/java/com/vplay/android/
 │   ├── PlaybackConnection.kt    # MediaController 生命周期 + rememberPlaybackConnection
 │   ├── PlaybackSessionRegistry.kt  # 按本次启动的 mediaId 保存会话与请求头
 │   ├── EmbyMediaSourceFactory.kt   # PlaybackSession → MediaItem / DataSource.Factory
+│   ├── M2tsDataSource.kt        # 直出流包长探测、地址转换和 PCR 采集
+│   ├── M2tsSeekExtractor.kt     # 会话内 PCR 索引、插值校正及 Media3 回退
 │   ├── BlurayIsoMediaSource.kt  # 未加密 ISO 的发现与分段播放
+│   ├── BlurayIsoSession.kt      # UDF 文件句柄、HTTP Range 缓存和顺序预读
 │   └── AndroidDeviceProfile.kt  # MediaCodec 能力 profile
 └── ui/                          # Compose UI
     ├── theme/                   # Color、Type、Shape、Theme、Motion(时长档位)、SharedTransition

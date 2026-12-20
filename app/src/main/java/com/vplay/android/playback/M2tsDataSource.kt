@@ -37,7 +37,12 @@ internal class M2tsRangeInterceptor(private val framing: M2tsFraming) : Intercep
 }
 
 /** 创建时间：2026-10-07 15:20:00。为 TS 提供不含蓝光到达时间前缀的虚拟字节地址。 */
-internal class M2tsPacketReader(private val upstream: DataReader, skip: Int = 0) : DataReader {
+internal class M2tsPacketReader(
+    private val upstream: DataReader,
+    skip: Int = 0,
+    private val index: M2tsPcrIndex? = null,
+    private var packetPosition: Long = 0,
+) : DataReader {
     companion object {
         fun physicalPosition(logical: Long): Long = Math.multiplyExact(logical / 188, 192)
         fun packetOffset(logical: Long): Int = (logical % 188).toInt()
@@ -67,6 +72,8 @@ internal class M2tsPacketReader(private val upstream: DataReader, skip: Int = 0)
             }
             if (limit == 0) return C.RESULT_END_OF_INPUT
             if (limit % 192 != 0) throw EOFException("Truncated M2TS packet")
+            index?.collect(buffer, limit, packetPosition)
+            packetPosition += limit / 192 * 188
         }
         var written = 0
         while (written < length && position < limit) {
@@ -87,6 +94,7 @@ internal class M2tsPacketReader(private val upstream: DataReader, skip: Int = 0)
 /** 每个 MediaSource 拥有探测结果，Loader 的重试/Seek 共用；切换媒体时自然销毁。 */
 internal class M2tsFraming {
     @Volatile var packetSize: Int = 0
+    val index by lazy { M2tsPcrIndex() }
 }
 
 internal class M2tsDataSource(
@@ -132,7 +140,7 @@ internal class M2tsDataSource(
             .setPosition(M2tsPacketReader.physicalPosition(dataSpec.position))
             .setLength(physicalLength).build())
         if (length >= 0 && length % 192 != 0L) throw EOFException("Truncated M2TS response")
-        reader = M2tsPacketReader(upstream, skip)
+        reader = M2tsPacketReader(upstream, skip, framing.index, dataSpec.position - skip)
         val available = if (length < 0) length else length / 192 * 188 - skip
         if (length >= 0 && available < 0) throw EOFException("M2TS seek exceeds response")
         remaining = if (dataSpec.length < 0) available else {
