@@ -72,3 +72,7 @@ PR 必须通过隐私检查、Wrapper 校验、JVM 单测和 Release Lint。`mai
 ## 许可证
 
 Vplay Android 采用 [GNU GPL 第 3 版](LICENSE)（`GPL-3.0-only`）。分发原版或修改版 APK 时，须按许可提供对应源码，保留许可和版权声明，并注明所做的修改。第三方组件沿用各自的许可。
+
+## 发布社区
+
+[LinuxDO](https://linux.do/)
