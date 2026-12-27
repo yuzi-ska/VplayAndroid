@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-28 14:30:00
- *
  * 播放器纯逻辑测试：继续播放位置（进 Media3 前用明确起播位置，不依赖固定延迟 seek）、
  * 播放失败的类别映射（用户只看类别那一句人话，技术串只进可复制的 detail，且绝不带播放 URL/api_key）。
  */
@@ -26,6 +24,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerScreenResumeTest {
+    @Test
+    fun background_pausesBufferingWithPlayIntent_butLeavesManualPauseAndEndedAlone() {
+        fun shouldPause(state: Int, play: Boolean): Boolean {
+            val player = java.lang.reflect.Proxy.newProxyInstance(
+                Player::class.java.classLoader, arrayOf(Player::class.java),
+            ) { _, method, _ ->
+                when (method.name) {
+                    "getPlaybackState" -> state
+                    "getPlayWhenReady" -> play
+                    "isPlaying" -> state == Player.STATE_READY && play
+                    else -> null
+                }
+            } as Player
+            return shouldPauseOnBackground(player)
+        }
+        assertTrue(shouldPause(Player.STATE_BUFFERING, true))
+        assertTrue(shouldPause(Player.STATE_READY, true))
+        assertFalse(shouldPause(Player.STATE_BUFFERING, false))
+        assertFalse(shouldPause(Player.STATE_READY, false))
+        assertFalse(shouldPause(Player.STATE_ENDED, true))
+    }
 
     @Test
     fun resolveResumeStartPositionMs_withPositiveTicks_returnsMilliseconds() {

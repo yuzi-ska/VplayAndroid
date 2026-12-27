@@ -13,7 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 创建时间：2026-10-12 11:53:00。验证实际 Media3 加载、起播与释放契约。 */
+/** 验证实际 Media3 加载、起播与释放契约。 */
 class PlaybackLoadControlTest {
     private val mib = 1024 * 1024
     private val playerId = PlayerId("test")

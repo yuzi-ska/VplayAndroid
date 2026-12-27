@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  创建时间：2026-06-24 18:00:00
-
   暗色主题：Material NoActionBar。
   此 XML 主题仅影响启动闪屏，运行时由 Compose VplayTheme 接管。
 -->

@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-10-03 22:00:00
- *
  * VplaySlider：项目自控手势的参数滑块。外观与颜色完全交给 Material3 官方渲染
  * （SliderDefaults.Track / SliderDefaults.Thumb），与替换前的 Slider 逐像素一致；
  * 只有手势行为由本文件接管。

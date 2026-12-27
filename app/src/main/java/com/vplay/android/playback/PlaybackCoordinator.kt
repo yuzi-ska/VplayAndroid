@@ -1,27 +1,3 @@
-﻿/*
- * 创建时间：2026-06-24 12:00:00
- *
- * 播放上报协调器：独立于 ExoPlayer 控制逻辑，只关注上报时机和状态。
- *
- * 设计原则：
- * - 协调器独立于引擎：只订阅 Player.Listener + 定时器，不参与播放控制
- * - 状态单一所有者：Player 是真实状态源，协调器只读取不维护镜像
- * - 对齐桌面端：Start/Progress/Stop 触发逻辑与 desktop playback-session-coordinator.ts 一致
- *
- * 关键语义（对齐桌面）：
- * - Start：首次真正播放触发（含暂停后恢复与晚绑定），每个 session 只一次
- * - Progress：3s 心跳 + 事件驱动（Pause/Unpause/PlaybackRateChange/Seek）
- * - Stop：STATE_ENDED 或 release() 触发，取当前位置，每个 session 只一次；上报成功后才
- *   PlaybackStateStaleness.markStoppedReported() 推进脏版本（失败与 Start/Progress 心跳都不推进）
- *
- * Guard 机制（防误报）：
- * - Startup Guard：加载阶段不上报，直到首次 Ready
- * - EOF Guard：STATE_ENDED 附近 position=0 跳过 Progress（直接走 Stop）
- *
- * 生命周期：与 PlaybackSession 绑定，创建 → start() → release() → 销毁
- * 上报策略：fire-and-forget，失败不阻塞播放，只记录日志
- */
-
 package com.vplay.android.playback
 
 import android.os.Handler
@@ -33,6 +9,8 @@ import com.vplay.android.domain.model.EmbySession
 import com.vplay.android.domain.model.PlaybackReport
 import com.vplay.android.domain.model.PlaybackSession
 import com.vplay.android.domain.repository.EmbyRepository
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -44,7 +22,7 @@ class PlaybackCoordinator(
     private val session: PlaybackSession,
     private val repository: EmbyRepository,
     private val coroutineScope: CoroutineScope,
-    private val embySession: EmbySession,
+    embySession: EmbySession,
     private val onPlaybackAdvanced: () -> Unit = {},
 ) : Player.Listener {
 
@@ -55,10 +33,14 @@ class PlaybackCoordinator(
 
     private val handler = Handler(Looper.getMainLooper())
 
-    // 状态机标志
-    private var started = false
-    private var stopped = false
+    private var account = embySession
     private var listening = false
+    private var released = false
+    private var started = false
+
+    internal fun updateCredentials(session: EmbySession) {
+        account = session
+    }
 
     // 上次上报的位置（用于 EOF Guard）
     private var lastReportedTicks = 0L
@@ -72,76 +54,38 @@ class PlaybackCoordinator(
     // 心跳 Runnable
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
-            if (!started || stopped) return
+            if (!started) return
             reportProgressIfNeeded(eventName = "TimeUpdate")
             handler.postDelayed(this, PROGRESS_INTERVAL_MS)
         }
     }
 
-    /**
-     * 启动协调器：注册监听、发送 Start 上报、启动心跳。
-     *
-     * 为什么不立即发 Start：
-     * - 等待 Player 达到 STATE_READY 且 isPlaying=true
-     * - 同时检查绑定时快照、READY 与 isPlaying 事件
-     */
     fun start() {
-        if (listening || stopped) return
+        if (listening || released) return
         listening = true
         player.addListener(this)
         if (player.playbackState == Player.STATE_READY && player.isPlaying) reportStart()
-        Logger.d(TAG, "Coordinator started for itemId=${session.itemId}")
     }
 
-    /**
-     * 释放协调器：停止心跳、注销监听、发送 Stop 上报（如果未发送过）。
-     *
-     * 释放顺序：
-     * 1. 先移除监听 + 停止心跳（防止继续触发上报）
-     * 2. 再发 Stop（媒体替换时使用替换前捕获的位置，其余情况使用当前 Player 位置）
-     * 3. 标记 stopped（防止重入）
-     */
     fun release(stopPositionMs: Long? = null) {
-        if (stopped) return
-
-        player.removeListener(this)
-        handler.removeCallbacks(heartbeatRunnable)
-
-        if (started) {
-            reportStop(stopPositionMs ?: player.currentPosition)
-        }
-
-        stopped = true
-        Logger.d(TAG, "Coordinator released for itemId=${session.itemId}")
+        if (released) return
+        released = true
+        if (listening) player.removeListener(this)
+        if (started) reportStop(stopPositionMs ?: player.currentPosition)
     }
-
-    // ── Player.Listener 实现 ──
 
     override fun onPlaybackStateChanged(playbackState: Int) {
-        if (stopped) return
-
+        if (released) return
         when (playbackState) {
-            Player.STATE_READY -> {
-                // 首次 Ready 且正在播放 → 发 Start
-                if (!started && player.isPlaying) {
-                    reportStart()
-                }
-            }
-            Player.STATE_ENDED -> {
-                // 播放结束 → 发 Stop
-                if (started && !stopped) {
-                    reportStop(player.currentPosition)
-                    player.removeListener(this)
-                    handler.removeCallbacks(heartbeatRunnable)
-                    stopped = true
-                }
-            }
-            else -> {}
+            Player.STATE_READY -> if (!started && player.isPlaying) reportStart()
+            // 片尾只结束本轮上报。原地回播仍使用同一个媒体项和监听器。
+            Player.STATE_ENDED -> if (started) reportStop(player.currentPosition)
+            Player.STATE_BUFFERING, Player.STATE_IDLE -> Unit
         }
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (stopped) return
+        if (released) return
 
         if (!started) {
             if (isPlaying && player.playbackState == Player.STATE_READY) reportStart()
@@ -158,7 +102,6 @@ class PlaybackCoordinator(
     }
 
     override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
-        if (stopped) return
         if (!started) return
 
         val newRate = playbackParameters.speed
@@ -174,7 +117,6 @@ class PlaybackCoordinator(
         newPosition: Player.PositionInfo,
         reason: Int
     ) {
-        if (stopped) return
         if (!started) return
 
         // 只有用户主动 Seek（reason=SEEK）才触发 Seek 事件
@@ -187,16 +129,14 @@ class PlaybackCoordinator(
     // ── 内部方法 ──
 
     private fun reportStart() {
-        if (started || stopped) return
-
         started = true
         lastIsPaused = computeIsPaused()
         lastPlaybackRate = player.playbackParameters.speed
 
         val report = buildPlaybackReport(eventName = null)
         lastReportedTicks = report.positionTicks
-        launchStartReport {
-            repository.reportPlaybackStarted(embySession, report)
+        enqueueBoundary {
+            repository.reportPlaybackStarted(account, report)
             Logger.d(TAG, "Start reported for itemId=${session.itemId}")
         }
 
@@ -205,7 +145,7 @@ class PlaybackCoordinator(
     }
 
     private fun reportProgressIfNeeded(eventName: String) {
-        if (!started || stopped) return
+        if (!started) return
 
         val currentPositionMs = player.currentPosition
         val currentPositionTicks = TicksUtil.msToTicks(currentPositionMs)
@@ -221,10 +161,11 @@ class PlaybackCoordinator(
             onPlaybackAdvanced()
         }
         lastReportedTicks = currentPositionTicks
-        val report = buildPlaybackReport(eventName)
+        val report = buildPlaybackReport(eventName, currentPositionMs)
 
-        launchProgressReport {
-            repository.reportPlaybackProgress(embySession, report)
+        progressJob?.cancel()
+        progressJob = launchReport {
+            repository.reportPlaybackProgress(account, report)
             if (eventName == "TimeUpdate") {
                 Logger.d(TAG, "Progress reported: positionTicks=$currentPositionTicks")
             } else {
@@ -234,15 +175,16 @@ class PlaybackCoordinator(
     }
 
     private fun reportStop(positionMs: Long) {
-        if (!started || stopped) return
-
+        started = false
+        handler.removeCallbacks(heartbeatRunnable)
+        progressJob?.cancel()
+        progressJob = null
         val report = buildPlaybackReport(eventName = null, positionMs = positionMs)
 
-        launchStopReport {
-            repository.reportPlaybackStopped(embySession, report)
+        enqueueBoundary {
+            repository.reportPlaybackStopped(account, report)
             Logger.d(TAG, "Stop reported: positionMs=$positionMs")
-            // 服务器侧 resume/played 此刻才真正变化：必须排在上报调用之后，
-            // 失败会走 launchStopReport 的 catch，不会打标。
+            // 只有服务端确认停止后，首页才刷新续播记录。
             PlaybackStateStaleness.markStoppedReported()
         }
     }
@@ -271,67 +213,25 @@ class PlaybackCoordinator(
         )
     }
 
-    /**
-     * 计算当前是否暂停状态。
-     *
-     * 为什么这样算：
-     * - 桌面端逻辑：isPaused = !isPlaying && (duration > 0)
-     * - ExoPlayer isPlaying=false 包含两种情况：暂停 + 加载中
-     * - 只有 STATE_READY 且 !isPlaying 才是真正的暂停
-     */
-    private fun computeIsPaused(): Boolean {
-        return !player.isPlaying && player.playbackState == Player.STATE_READY
+    // 缓冲期间 isPlaying 也为 false。
+    private fun computeIsPaused() = !player.isPlaying && player.playbackState == Player.STATE_READY
+
+    private var progressJob: Job? = null
+    private var boundaryJob: Job? = null
+
+    // 同一媒体的 Start → Stop → 重播 Start 必须有序，且服务销毁不能取消尚未发送的 Stop。
+    private fun enqueueBoundary(block: suspend () -> Unit) {
+        boundaryJob = launchReport(SupervisorJob(), block)
     }
 
-    /**
-     * fire-and-forget 上报：失败只记录日志，不抛出异常。
-     *
-     * Progress 类上报挂在传入的 coroutineScope 下，且新上报前取消上一个（reportJob），
-     * 缩短同位置类上报的网络乱序窗口；Start 单独走 reportJob 之外的路径，
-     * 不会被紧随其后的 Pause/Seek 上报取消——Emby 没收到 /Sessions/Playing 就不会注册会话，
-     * 恢复进度与继续观看都会丢。
-     *
-     * HTTP 取消会中断在途请求，但不能撤销服务端已接收的数据。Stop 上报必须
-     * 脱离 scope（独立 SupervisorJob）：PlaybackService.onDestroy 先经 release() 触发
-     * Stop、随后才 serviceScope.cancel()，若 Stop 挂在 scope 下会被取消，最终播放进度
-     * 丢失。代价是 Stop 不受 scope 取消管理，单次、有界（网络层有超时兜底）。
-     */
-    private var reportJob: Job? = null
-    private var startReportJob: Job? = null
-
-    private fun launchStartReport(block: suspend () -> Unit) {
-        startReportJob = coroutineScope.launch(SupervisorJob()) {
+    private fun launchReport(
+        context: CoroutineContext = EmptyCoroutineContext,
+        block: suspend () -> Unit,
+    ): Job {
+        val previous = boundaryJob
+        return coroutineScope.launch(context) {
             try {
-                block()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.e(TAG, "Report failed", e)
-            }
-        }
-    }
-
-    private fun launchProgressReport(block: suspend () -> Unit) {
-        reportJob?.cancel()
-        reportJob = coroutineScope.launch {
-            try {
-                startReportJob?.join()
-                block()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.e(TAG, "Report failed", e)
-            }
-        }
-    }
-
-    private fun launchStopReport(block: suspend () -> Unit) {
-        reportJob?.cancel()
-        reportJob = null
-        coroutineScope.launch(SupervisorJob()) {
-            try {
-                // API 改为真正异步后，快速退出也必须先完成会话注册请求。
-                startReportJob?.join()
+                previous?.join()
                 block()
             } catch (e: CancellationException) {
                 throw e

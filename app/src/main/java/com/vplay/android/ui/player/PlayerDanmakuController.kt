@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-11-26 16:40:00
- *
  * 播放器弹幕协作者：从 PlayerViewModel 拆出弹幕取数、内存复用、样式偏好持久化与关键词屏蔽逻辑。
  * 保持单飞取数、按 currentItemId 丢弃晚到结果、失败不污染播放主链路等既定不变量。
  */
@@ -15,9 +13,8 @@ import com.vplay.android.data.danmaku.danmakuFailureDetail
 import com.vplay.android.data.settings.DanmakuPreferences
 import com.vplay.android.data.settings.SettingsStore
 import com.vplay.android.data.settings.clampDanmakuPreferences
-import com.vplay.android.domain.model.BaseItem
 import com.vplay.android.domain.model.DanmakuLoadResult
-import com.vplay.android.domain.model.PlaybackSession
+import com.vplay.android.domain.model.DanmakuRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,24 +27,18 @@ internal class PlayerDanmakuController(
     private val settingsStore: SettingsStore,
     private val danmakuSource: DanmakuSource,
     private val uiState: MutableStateFlow<PlayerUiState>,
-    private val currentPlaybackSessionProvider: () -> PlaybackSession?,
 ) {
     // 弹幕取数单飞：切集/退出时取消，晚到结果按 currentItemId 校验后丢弃
     private var danmakuJob: Job? = null
     private var danmakuPrefJob: Job? = null
-    // 本集是否已成功加载过弹幕（关开关再打开时直接复用，不重复请求）
-    private var loadedDanmakuItemId: String? = null
-    // 已加载的弹幕条目：关开关时状态切到 Disabled，但这份数据保留在内存供重新打开复用。
-    // 上界 = 单集条目上限（12000 条，约 1~2 MB）；切集与退出播放页都会清空。
+    private var currentRequest: DanmakuRequest? = null
     private var readyDanmaku: DanmakuUiState.Ready? = null
-    // 弹幕匹配与重载所需的当前媒体条目上下文
-    private var currentMatchItem: BaseItem? = null
 
-    fun setMatchContext(item: BaseItem?, clearLoadedCache: Boolean = true) {
-        currentMatchItem = item
-        if (clearLoadedCache) {
-            loadedDanmakuItemId = null
-        }
+    fun resetForMediaChange() {
+        danmakuJob?.cancel()
+        danmakuJob = null
+        currentRequest = null
+        readyDanmaku = null
     }
 
     /** 开关：关闭时不请求也不渲染；重新打开优先复用本集已加载条目 */
@@ -57,7 +48,12 @@ internal class PlayerDanmakuController(
         previewPreferences(current.copy(enabled = enabled))
         commitPreferences()
         if (enabled) {
-            reloadForCurrentItem()
+            val cached = readyDanmaku
+            if (cached != null) {
+                uiState.update { it.copy(danmaku = cached) }
+            } else {
+                currentRequest?.let(::startLoad)
+            }
         } else {
             danmakuJob?.cancel()
             danmakuJob = null
@@ -99,65 +95,26 @@ internal class PlayerDanmakuController(
         commitPreferences()
     }
 
-    /**
-     * 取本集弹幕：未配置/开关关闭时不发请求，直接落到对应状态；
-     * 结果回写前按 currentItemId 校验，晚到的旧集结果不得覆盖新集。
-     */
-    fun startLoad(
-        itemId: String,
-        playbackSession: PlaybackSession,
-        item: BaseItem?,
-    ) {
-        danmakuJob?.cancel()
-        if (!uiState.value.danmakuPreferences.enabled) {
-            uiState.update { it.copy(danmaku = DanmakuUiState.Disabled) }
-            return
-        }
-        readyDanmaku = null
-        loadedDanmakuItemId = null
-        val request = buildDanmakuRequest(item = item, playbackSession = playbackSession, itemId = itemId)
+    fun startLoad(request: DanmakuRequest) {
+        currentRequest = request
+        if (!uiState.value.danmakuPreferences.enabled) return
         uiState.update { it.copy(danmaku = DanmakuUiState.Loading) }
         danmakuJob = scope.launch {
-            // 取数层自带兜底，这里再包一层：未捕获异常会走 viewModelScope 的默认处理器直接崩溃
             val result = runCatchingCancellable { danmakuSource.load(request) }.getOrElse { e ->
-                Logger.w(TAG, "Danmaku load threw for itemId=$itemId, error=${e.javaClass.simpleName}")
+                Logger.w(TAG, "Danmaku load threw for itemId=${request.itemId}, error=${e.javaClass.simpleName}")
                 DanmakuLoadResult.Failed(danmakuFailureDetail(e))
             }
-            if (!isActive || uiState.value.currentItemId != itemId) return@launch
-            if (result is DanmakuLoadResult.Matched) {
-                loadedDanmakuItemId = itemId
-                readyDanmaku = result.toUiState() as DanmakuUiState.Ready
-            }
-            uiState.update { state ->
-                if (state.currentItemId != itemId) state else state.copy(danmaku = result.toUiState())
-            }
+            if (!isActive || uiState.value.currentItemId != request.itemId) return@launch
+            val state = result.toUiState()
+            readyDanmaku = state as? DanmakuUiState.Ready
+            uiState.update { it.copy(danmaku = state) }
         }
-    }
-
-    /** 开关重新打开时：本集已加载过就直接复用，否则按当前上下文重拉 */
-    private fun reloadForCurrentItem() {
-        val state = uiState.value
-        val cached = readyDanmaku
-        if (loadedDanmakuItemId == state.currentItemId && cached != null) {
-            uiState.update { it.copy(danmaku = cached) }
-            return
-        }
-        val playbackSession = currentPlaybackSessionProvider() ?: return
-        startLoad(
-            itemId = state.currentItemId,
-            playbackSession = playbackSession,
-            item = currentMatchItem,
-        )
     }
 
     fun clearOnExit() {
-        danmakuJob?.cancel()
-        danmakuJob = null
+        resetForMediaChange()
         danmakuPrefJob?.cancel()
         danmakuPrefJob = null
-        loadedDanmakuItemId = null
-        readyDanmaku = null
-        currentMatchItem = null
     }
 
     private companion object {

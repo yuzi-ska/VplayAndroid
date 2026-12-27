@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-03 17:35:00
- *
  * 搜索内核测试：归一化、字段权重、Episode 降权、排序链、远程决策——
  * 逐条断言与桌面版 library-search.ts 一致的具体分值与顺序，不做恒真断言。
  */
@@ -11,7 +9,6 @@ import com.vplay.android.domain.model.BaseItem
 import com.vplay.android.domain.model.Person
 import com.vplay.android.domain.query.librarySearchQuery
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,7 +34,7 @@ class LibrarySearchTest {
     fun search_exactNameMatch_scores120() {
         val results = searchLibraryItems(
             items = listOf(movie(id = "m1", name = "Inception")),
-            query = "inception",
+            query = SearchTerm("inception"),
         )
         assertEquals(120, results.single().score)
     }
@@ -48,7 +45,7 @@ class LibrarySearchTest {
         // Kotlin roundToInt 与桌面 JS Math.round 一致得 103
         val results = searchLibraryItems(
             items = listOf(movie(id = "m1", name = "Inception Part Two")),
-            query = "inception",
+            query = SearchTerm("inception"),
         )
         assertEquals(103, results.single().score)
     }
@@ -57,7 +54,7 @@ class LibrarySearchTest {
     fun search_containsNameMatch_scores90() {
         val results = searchLibraryItems(
             items = listOf(movie(id = "m1", name = "The Inception Story")),
-            query = "inception",
+            query = SearchTerm("inception"),
         )
         assertEquals(90, results.single().score)
     }
@@ -69,7 +66,7 @@ class LibrarySearchTest {
             items = listOf(
                 movie(id = "m1", name = "The Inception Story", overview = "a movie about inception dreams"),
             ),
-            query = "inception",
+            query = SearchTerm("inception"),
         )
         assertEquals(114, results.single().score)
     }
@@ -89,7 +86,7 @@ class LibrarySearchTest {
                     ),
                 ),
             ),
-            query = "tom",
+            query = SearchTerm("tom"),
         )
         assertEquals(67, results.single().score)
     }
@@ -99,7 +96,7 @@ class LibrarySearchTest {
         // 全类型范围：单集精确命中 120 - 100 = 20
         val allTypes = searchLibraryItems(
             items = listOf(episode(id = "e1", name = "Pilot")),
-            query = "pilot",
+            query = SearchTerm("pilot"),
             itemTypes = ALL_LIBRARY_SEARCH_ITEM_TYPES,
         )
         assertEquals(20, allTypes.single().score)
@@ -107,7 +104,7 @@ class LibrarySearchTest {
         // 仅单集范围：不降权，保持 120
         val episodeOnly = searchLibraryItems(
             items = listOf(episode(id = "e1", name = "Pilot")),
-            query = "pilot",
+            query = SearchTerm("pilot"),
             itemTypes = listOf(LibrarySearchItemType.Episode),
         )
         assertEquals(120, episodeOnly.single().score)
@@ -124,7 +121,7 @@ class LibrarySearchTest {
                 movie(id = "m1", name = "Match"),
                 episode(id = "e1", name = "Match"),
             ),
-            query = "match",
+            query = SearchTerm("match"),
             itemTypes = listOf(LibrarySearchItemType.Movie),
         )
         assertEquals(listOf("m1"), results.map { it.item.id })
@@ -134,7 +131,7 @@ class LibrarySearchTest {
     fun search_defaultScope_excludesEpisodes() {
         val results = searchLibraryItems(
             items = listOf(episode(id = "e1", name = "Match")),
-            query = "match",
+            query = SearchTerm("match"),
         )
         assertTrue(results.isEmpty())
     }
@@ -150,7 +147,7 @@ class LibrarySearchTest {
             // 同分同类型：年份新的在前
             movie(id = "movie-exact-newer", name = "Match", year = 2024),
         )
-        val results = searchLibraryItems(items, query = "match", itemTypes = ALL_LIBRARY_SEARCH_ITEM_TYPES)
+        val results = searchLibraryItems(items, query = SearchTerm("match"), itemTypes = ALL_LIBRARY_SEARCH_ITEM_TYPES)
 
         assertEquals(
             listOf("series-exact", "movie-exact-newer", "movie-exact", "low-score"),
@@ -162,92 +159,9 @@ class LibrarySearchTest {
     fun search_blankQuery_returnsEmpty() {
         val results = searchLibraryItems(
             items = listOf(movie(id = "m1", name = "Anything")),
-            query = "   ",
+            query = SearchTerm("   "),
         )
         assertTrue(results.isEmpty())
-    }
-
-    // endregion
-
-    // region 远程搜索决策
-
-    @Test
-    fun shouldRequestRemoteSearch_rejectsShortQuery() {
-        assertFalse(
-            shouldRequestRemoteSearch(
-                query = "a",
-                remoteBackoffUntil = null,
-                lastRemoteQueryAt = null,
-                now = 10_000L,
-            ),
-        )
-    }
-
-    @Test
-    fun shouldRequestRemoteSearch_rejectsDuringBackoff() {
-        assertFalse(
-            shouldRequestRemoteSearch(
-                query = "batman",
-                remoteBackoffUntil = 20_000L,
-                lastRemoteQueryAt = null,
-                now = 10_000L,
-            ),
-        )
-        // backoff 过期后放行
-        assertTrue(
-            shouldRequestRemoteSearch(
-                query = "batman",
-                remoteBackoffUntil = 20_000L,
-                lastRemoteQueryAt = null,
-                now = 20_001L,
-            ),
-        )
-    }
-
-    @Test
-    fun shouldRequestRemoteSearch_rejectsWithinDebounceWindow() {
-        assertFalse(
-            shouldRequestRemoteSearch(
-                query = "batman",
-                remoteBackoffUntil = null,
-                lastRemoteQueryAt = 10_000L,
-                now = 10_000L + SEARCH_REMOTE_DEBOUNCE_MS - 1,
-            ),
-        )
-        assertTrue(
-            shouldRequestRemoteSearch(
-                query = "batman",
-                remoteBackoffUntil = null,
-                lastRemoteQueryAt = 10_000L,
-                now = 10_000L + SEARCH_REMOTE_DEBOUNCE_MS,
-            ),
-        )
-    }
-
-    @Test
-    fun shouldRequestRemoteSearch_shortCircuitsOnlyWithCompleteLocalIndex() {
-        // 本地结果足够但索引不完整（Android 当前形态）：仍需远程补充
-        assertTrue(
-            shouldRequestRemoteSearch(
-                query = "batman",
-                remoteBackoffUntil = null,
-                lastRemoteQueryAt = null,
-                now = 10_000L,
-                localResultCount = 20,
-                hasCompleteLocalIndex = false,
-            ),
-        )
-        // 索引完整且本地结果 ≥8：跳过远程
-        assertFalse(
-            shouldRequestRemoteSearch(
-                query = "batman",
-                remoteBackoffUntil = null,
-                lastRemoteQueryAt = null,
-                now = 10_000L,
-                localResultCount = 8,
-                hasCompleteLocalIndex = true,
-            ),
-        )
     }
 
     // endregion
@@ -257,7 +171,7 @@ class LibrarySearchTest {
     @Test
     fun librarySearchQuery_buildsEmbyParameters() {
         val query = librarySearchQuery(
-            searchTerm = "  Ｂatman  ",
+            searchTerm = SearchTerm("  Ｂatman  "),
             itemTypes = listOf(LibrarySearchItemType.Movie, LibrarySearchItemType.Series),
         )
 

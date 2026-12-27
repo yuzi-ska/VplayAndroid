@@ -46,13 +46,43 @@ class ServiceSettingsTest {
         assertEquals(DanmakuService(), raw.danmakuService())
         val reopened = DataStoreSettingsStore(context, protector)
         assertEquals(service, reopened.danmakuService())
+        assertEquals(service, reopened.settingsSnapshot().danmakuService)
         assertTrue(runCatching { raw.setDanmakuService(DanmakuService("https://example.com")) }.isFailure)
         assertEquals(service, reopened.danmakuService())
+        assertEquals(service, reopened.settingsSnapshot().danmakuService)
         reopened.setDanmakuService(service.copy(token = ""))
         assertEquals(service.copy(token = ""), store.danmakuService())
         store.setDanmakuService(DanmakuService())
         assertEquals(DanmakuService(), reopened.danmakuService())
         assertNull(context.settingsDataStore.data.first()[keyPair])
+    }
+
+    @Test
+    fun pageSnapshotsSharePreferencesAndRespectLegacySelection() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DataStoreSettingsStore(context, PassthroughTokenProtector)
+        context.settingsDataStore.edit {
+            it.clear()
+            it[stringPreferencesKey("featured_source_view_id")] = "library-a"
+        }
+        store.setContinueWatchingViewIds(listOf("library-b"))
+        store.setPreferredSubtitleLanguage("  zh  ")
+        store.setAutoPlayNextEnabled(false)
+        store.setMonetColorEnabled(false)
+        store.setDisplayAspectMode(DisplayAspectMode.RATIO_16_9)
+        store.setDanmakuPreferences(DanmakuPreferences(enabled = false))
+        val snapshot = store.settingsSnapshot()
+        assertEquals(listOf("library-a"), snapshot.sources.featuredViewIds)
+        assertEquals(listOf("library-b"), snapshot.sources.continueWatchingViewIds)
+        assertEquals(snapshot.sources, store.homeSources())
+        assertEquals("zh", snapshot.playback.preferredSubtitleLanguage)
+        assertEquals(DisplayAspectMode.RATIO_16_9, snapshot.playback.displayAspectMode)
+        assertFalse(snapshot.playback.danmakuPreferences.enabled)
+        assertFalse(snapshot.playback.autoPlayNextEnabled)
+        assertFalse(snapshot.monetColorEnabled)
+        assertEquals(snapshot.playback, store.playbackPreferences())
+        store.setAutoPlayNextEnabled(true)
+        assertTrue(store.autoPlayNextEnabled())
     }
 
     @Test

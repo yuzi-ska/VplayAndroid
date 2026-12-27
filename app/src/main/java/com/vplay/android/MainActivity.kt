@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-24 18:00:00
- *
  * Vplay MainActivity：平台启动入口，负责会话启动判断和 PiP 生命周期；Compose 根编排下沉到 VplayApp。
  *
  * PiP 实现关键：

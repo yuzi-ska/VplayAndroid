@@ -1,6 +1,8 @@
 ---
 name: before-backend-dev
-description: "Read the backend development guidelines before starting your development task."
+description: "修改 Vplay 的 Repository、Emby 请求、持久化或播放取数前，核对数据复用和失败范围。"
 ---
 
-Read docs/spec/backend/index.md and follow only the linked rules relevant to the change. Trace the owning Repository, data source, and callers before editing.
+先读[后端规范](../../../docs/spec/backend/index.md)及本次涉及的规则。沿调用方、Repository 和数据源确认一次操作已经取得哪些字段。
+
+合并请求前核对账号、资源、时效和失败语义。兼容字段一起取，需要同一时刻的配置读一份快照。可选步骤失败时保留已取得的有效结果，单独处理缺失部分。检查取消能否继续向上传递，避免触发补查或重试。

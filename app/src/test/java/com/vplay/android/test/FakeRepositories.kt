@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-26 10:00:00
- *
  * ViewModel 单元测试用仓储替身。
  *
  * 这些替身只实现测试显式覆盖的业务分支；未覆盖的 Emby 操作直接抛错，
@@ -13,6 +11,9 @@ import com.vplay.android.core.serialization.AppJson
 import com.vplay.android.data.cache.CacheStats
 import com.vplay.android.data.cache.ContentCacheStore
 import com.vplay.android.data.settings.DanmakuPreferences
+import com.vplay.android.data.settings.HomeSourceSelections
+import com.vplay.android.data.settings.PlaybackPreferences
+import com.vplay.android.data.settings.SettingsSnapshot
 import com.vplay.android.data.settings.NoOpSettingsStore
 import com.vplay.android.data.settings.SettingsStore
 import com.vplay.android.domain.model.BaseItem
@@ -303,10 +304,9 @@ class FakeHomeSourceSettingsStore(
     var latestMedia: List<String> = emptyList(),
     var danmaku: DanmakuPreferences = DanmakuPreferences(),
 ) : SettingsStore by NoOpSettingsStore {
-    override suspend fun featuredSourceViewIds(): List<String> = featured
-    override suspend fun continueWatchingViewIds(): List<String> = continueWatching
-    override suspend fun latestMediaViewIds(): List<String> = latestMedia
-    override suspend fun danmakuPreferences(): DanmakuPreferences = danmaku
+    override suspend fun homeSources() = HomeSourceSelections(featured, continueWatching, latestMedia)
+    override suspend fun playbackPreferences() = PlaybackPreferences(danmakuPreferences = danmaku)
+    override suspend fun settingsSnapshot() = SettingsSnapshot(sources = homeSources(), playback = playbackPreferences())
 
     override suspend fun setFeaturedSourceViewIds(viewIds: List<String>) {
         featured = viewIds

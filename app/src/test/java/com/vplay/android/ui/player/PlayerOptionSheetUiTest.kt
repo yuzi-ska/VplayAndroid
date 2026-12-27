@@ -37,6 +37,9 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.Player
+import androidx.media3.common.MediaItem
+import androidx.media3.common.FlagSet
+import java.lang.reflect.Proxy
 import com.vplay.android.ui.ComposeRobolectricHostActivityRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -55,6 +58,56 @@ class PlayerOptionSheetUiTest {
 
     @get:Rule(order = 1)
     val composeRule = createComposeRule()
+
+    @Test
+    fun progressSnapshot_usesOneReadPerEventBatch_andStopsPollingWhilePaused() {
+        var reads = 0
+        var play = true
+        var listener: Player.Listener? = null
+        val item = MediaItem.Builder().setMediaId("episode|vplay:1").build()
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { proxy, method, args ->
+            when (method.name) {
+                "getCurrentMediaItem" -> item
+                "getPlaybackState" -> Player.STATE_READY
+                "getPlayWhenReady", "isPlaying" -> play
+                "getCurrentPosition" -> (++reads).toLong() * 1000
+                "getDuration", "getBufferedPosition" -> 90_000L
+                "isCurrentMediaItemSeekable", "isCommandAvailable" -> true
+                "addListener" -> { listener = args!![0] as Player.Listener; null }
+                "removeListener" -> { listener = null; null }
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args!![0]
+                else -> null
+            }
+        } as Player
+        var remembered = 0L
+        var shown = 0L
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            shown = rememberPlayerPlaybackSnapshot(player) { id, position, ready ->
+                assertEquals(item.mediaId, id)
+                assertTrue(ready)
+                remembered = position
+            }.positionMs
+        }
+        composeRule.mainClock.advanceTimeBy(600)
+        composeRule.runOnIdle {
+            assertEquals(remembered, shown)
+            assertTrue(remembered > 0L)
+            play = false
+            val before = reads
+            listener!!.onEvents(player, Player.Events(FlagSet.Builder()
+                .add(Player.EVENT_IS_PLAYING_CHANGED).add(Player.EVENT_PLAY_WHEN_READY_CHANGED).build()))
+            assertEquals(before + 1, reads)
+        }
+        composeRule.mainClock.advanceTimeBy(100)
+        val pausedReads = reads
+        composeRule.mainClock.advanceTimeBy(1000)
+        composeRule.runOnIdle {
+            assertEquals(pausedReads, reads)
+            assertEquals(remembered, shown)
+        }
+    }
 
     @Test
     @Config(sdk = [34], qualifiers = "w800dp-h360dp")

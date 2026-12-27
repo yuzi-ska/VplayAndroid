@@ -23,6 +23,8 @@
 
 ## 内容缓存（ContentCacheStore）规范
 
+详情页拿到条目及当前选季后先写快照。演员和相似内容与首次快照相同就跳过第二次写入。发生变化时从当前状态写回，保留刷新期间的收藏和选季操作。用 `DetailViewModelCacheTest` 覆盖空结果、原有内容清空与交互更新。
+
 所有页面数据快照统一走 `data/cache/ContentCacheStore`，禁止各 ViewModel 自建缓存文件：
 
 - **key 单点**：`ContentCacheKeys` 定义全部 key，格式 `<业务域>:<参数摘要>`（如 `home:snapshot`、`library:items:<viewId>`、`detail:<itemId>`）。
@@ -71,6 +73,8 @@ class DataStoreHomeBadgeStore(private val context: Context) : HomeBadgeStore {
 | `danmaku_base_url` | 兼容旧版加密地址，只读 | 新键缺失时继续按原地址发请求。旧路径可能含令牌，编辑时隐藏，保留到用户明确保存或清空 |
 | `danmaku_preferences` | 开关变化或滑块松手时保存 | 保存弹幕样式和开关，修改服务地址保留样式 |
 | `last_update_check_ms` | 自动检查前在同一次 `edit` 中检查并记录时间 | 首次、间隔满 24 小时或系统时间回拨时允许自动检查。手动检查不受限制 |
+
+> **必须** 设置页用 `settingsSnapshot()`，首页用 `homeSources()`，起播用 `playbackPreferences()`。每次从同一份 Preferences 解析对应字段，保留旧版来源键兼容。首页和起播偏好不解密弹幕服务凭据。片尾连播决策仍读取最新开关。刷新返回时不要覆盖用户刚保存的取色和服务配置。
 
 > **必须** 用 `ServiceSettingsTest` 覆盖重开、清空、加密失败、旧配置兼容和检查间隔，用 `SettingsViewModelTest` 核对设置页回显和切换地址时清空授权。新增设置时同步登记键、默认值和失败行为。
 

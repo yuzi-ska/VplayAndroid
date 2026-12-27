@@ -27,7 +27,7 @@ import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.SampleStream
 import java.nio.ByteBuffer
 
-/** 创建时间：2026-10-07 21:30:00。仅为 DTS 软解在双声道设备上提供明确的 5.1 下混。 */
+/** 仅为 DTS 软解在双声道设备上提供明确的 5.1 下混。 */
 internal fun createPlaybackRenderersFactory(context: Context): DefaultRenderersFactory =
     object : DefaultRenderersFactory(context) {
         private var audioOutputPlaybackParams = false

@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-03 18:20:00
- *
  * 搜索屏幕：顶部输入框 + 类型过滤 chips + 混合形态结果列表。
  *
  * 混合形态（用户选定）：电影/剧集用 3 列竖海报（DeckPosterCard），单集用整行横条
@@ -66,7 +64,6 @@ import com.vplay.android.domain.model.BaseItem
 import com.vplay.android.domain.search.ALL_LIBRARY_SEARCH_ITEM_TYPES
 import com.vplay.android.domain.search.LibrarySearchItemType
 import com.vplay.android.domain.search.SEARCH_MIN_QUERY_LENGTH
-import com.vplay.android.domain.search.normalizeSearchText
 import com.vplay.android.ui.components.DECK_GRID_SPACING
 import com.vplay.android.ui.components.DECK_SCREEN_HORIZONTAL_PADDING
 import com.vplay.android.ui.components.DeckPosterCard
@@ -87,12 +84,9 @@ fun SearchScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
-    // 会话缺失时图片降级为占位块，搜索文本功能不受影响
+    // 会话就绪前不携带图片凭据。
     val serverUrl = uiState.session?.serverUrl ?: ""
     val apiKey = uiState.session?.accessToken ?: ""
-    val isQueryTooShort = remember(uiState.query) {
-        isSearchQueryTooShort(uiState.query)
-    }
 
     var hasFocusedSearch by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -113,7 +107,7 @@ fun SearchScreen(
             TopAppBar(
                 title = {
                     OutlinedTextField(
-                        value = uiState.query,
+                        value = uiState.term.raw,
                         onValueChange = viewModel::onQueryChange,
                         placeholder = { Text("搜索电影、剧集、演员...") },
                         singleLine = true,
@@ -127,7 +121,7 @@ fun SearchScreen(
                                         strokeWidth = 2.dp,
                                     )
                                 }
-                                if (uiState.query.isNotEmpty()) {
+                                if (uiState.term.raw.isNotEmpty()) {
                                     IconButton(onClick = { viewModel.onQueryChange("") }) {
                                         Icon(
                                             imageVector = Icons.Filled.Clear,
@@ -185,10 +179,10 @@ fun SearchScreen(
             }
 
             when {
-                isQueryTooShort -> {
+                uiState.term.tooShort -> {
                     SearchHint(text = "输入至少 $SEARCH_MIN_QUERY_LENGTH 个字符开始搜索")
                 }
-                uiState.results.isEmpty() && uiState.hasSearched && !uiState.isRemoteSearching -> {
+                uiState.results.isEmpty() && !uiState.isRemoteSearching -> {
                     SearchHint(text = "未找到相关内容")
                 }
                 else -> {
@@ -205,9 +199,6 @@ fun SearchScreen(
         }
     }
 }
-
-internal fun isSearchQueryTooShort(query: String): Boolean =
-    normalizeSearchText(query).length < SEARCH_MIN_QUERY_LENGTH
 
 private fun LibrarySearchItemType.displayLabel(): String = when (this) {
     LibrarySearchItemType.Movie -> "电影"

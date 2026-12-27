@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-21 12:00:00
- *
  * Emby 认证拦截器：统一注入 X-Emby-Token 和 X-Emby-Authorization 请求头。
  *
  * 从请求 tag 获取 EmbyAuth：这种方式避免了拦截器持有全局会话状态，支持并发多会话请求。
@@ -57,10 +55,11 @@ class EmbyAuthInterceptor : Interceptor {
                 .removeHeader(HEADER_X_EMBY_TOKEN)
                 .removeHeader(HEADER_X_EMBY_AUTHORIZATION)
             // 服务端 Location 可能复制原 query；只剥离本次 Emby 凭据，保留 CDN 自身参数。
-            val token = auth?.accessToken
-                ?: initial.header(HEADER_X_EMBY_TOKEN)
-                ?: initial.url.queryParameter("api_key")
-            if (!token.isNullOrBlank() && request.url.queryParameter("api_key") == token) {
+            val copiedCredential = request.url.queryParameterValues("api_key").any { key ->
+                !key.isNullOrBlank() && (key == initial.url.queryParameter("api_key") ||
+                    key == initial.header(HEADER_X_EMBY_TOKEN) || key == auth?.accessToken)
+            }
+            if (copiedCredential) {
                 builder.url(request.url.newBuilder().removeAllQueryParameters("api_key").build())
             }
             return chain.proceed(builder.build())

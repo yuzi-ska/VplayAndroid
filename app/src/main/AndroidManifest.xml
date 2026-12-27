@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  创建时间：2026-06-20 12:00:00
-
   清单文件：不写 package 属性（AGP 8 用 namespace）。
   声明 INTERNET、ACCESS_NETWORK_STATE、FOREGROUND_SERVICE、FOREGROUND_SERVICE_MEDIA_PLAYBACK 权限。
   MainActivity 设 launcher + exported=true + supportsPictureInPicture。

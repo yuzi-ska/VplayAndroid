@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-08-31 03:53:31
- *
  * 字幕 Cue 归一化：Cue 交给 PlayerView 渲染前的最后一道处理。
  *
  * 字幕规则见 docs/spec/frontend/subtitle-guidelines.md。
@@ -148,7 +146,7 @@ internal data class SubtitleCueBounds(val left: Int, val top: Int, val right: In
 }
 
 /**
- * 创建时间：2026-10-13 12:00:00。只在水平相交的已占区域之间寻找最近的空隙。
+ * 只在水平相交的已占区域之间寻找最近的空隙。
  * 空间不足返回 null，由渲染调用方按实测高度缩小后重测，不能把多个条目 clamp 到同一边缘。
  */
 internal fun placeSubtitleCues(

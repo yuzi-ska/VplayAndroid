@@ -1,10 +1,8 @@
 /*
- * 创建时间：2026-06-29 00:00:00
- *
  * 首页 ViewModel：加载继续观看、全局最近添加，以及每个媒体库各自的最近添加一排，
  * 让首页既给"接着看/有什么新内容"的主信息，也给"我有哪些库"的概览。
  *
- * 缓存策略（2026-07-02 接入）：冷启动先渲染上次快照（isRefreshing=true），后台全量拉新，
+ * 缓存策略：冷启动先渲染上次快照（isRefreshing=true），后台全量拉新，
  * 新数据完整取回后一次性替换并写回快照；拉新失败保留旧内容。缓存恢复的数据视为可能过期，
  * 不享受内存态"跳过重拉 views"的捷径。
  */
@@ -28,6 +26,7 @@ import com.vplay.android.data.cache.toDomainViews
 import com.vplay.android.data.cache.toPersistedItems
 import com.vplay.android.data.cache.toPersistedViews
 import com.vplay.android.data.home.HomeBadgeStore
+import com.vplay.android.data.settings.HomeSourceSelections
 import com.vplay.android.data.settings.NoOpSettingsStore
 import com.vplay.android.data.settings.SettingsStore
 import com.vplay.android.domain.model.BaseItem
@@ -178,10 +177,10 @@ class HomeViewModel(
             // 变化则走 load() 的缓存优先刷新（旧内容保留、顶部转刷新态），兑现
             // "设置切换后下次回到首页生效"的文档承诺；未变化则零网络开销直接返回
             viewModelScope.launch {
-                val selections = runCatchingCancellable { readHomeSourceSelections() }
+                val selections = runCatchingCancellable { settingsStore.homeSources() }
                     .getOrNull() ?: return@launch
                 if (loadedSourceSelections != null && selections != loadedSourceSelections) {
-                    load(refreshViews = false)
+                    load(refreshViews = false, selections = selections)
                 }
             }
             return
@@ -236,7 +235,7 @@ class HomeViewModel(
         }
     }
 
-    fun load(refreshViews: Boolean = true) {
+    fun load(refreshViews: Boolean = true, selections: HomeSourceSelections? = null) {
         if (isReloadInFlight()) return
         hasLoadStarted = true
         val generation = accountGeneration
@@ -247,7 +246,7 @@ class HomeViewModel(
                     ?: throw IllegalStateException("未登录，请先登录")
                 val persistedBadges = homeBadgeStore.loadActiveBadges(clock())
                 // 三处来源筛选要在缓存恢复前读到：冷启动首帧就得按「最新媒体来源」裁掉未选中的行
-                val sourceSelections = readHomeSourceSelections()
+                val sourceSelections = selections ?: settingsStore.homeSources()
                 loadedSourceSelections = sourceSelections
 
                 // 冷启动（无内存态）先上缓存旧内容：页面立即可交互，顶部保持刷新态
@@ -627,12 +626,6 @@ class HomeViewModel(
         return views.filter { it.id in idSet }.ifEmpty { views }
     }
 
-    private suspend fun readHomeSourceSelections(): HomeSourceSelections = HomeSourceSelections(
-        featuredViewIds = settingsStore.featuredSourceViewIds(),
-        continueWatchingViewIds = settingsStore.continueWatchingViewIds(),
-        latestMediaViewIds = settingsStore.latestMediaViewIds(),
-    )
-
     /**
      * 继续观看按来源取数：全选（或筛选恰好覆盖全部库）保持一次无 ParentId 请求，与历史行为一致；
      * 收窄时每个选中库各一次带 ParentId 的并行请求。单库失败丢该页并留痕，全部失败向上抛，
@@ -719,13 +712,6 @@ private data class HomeLoadResult(
     val latestItems: List<BaseItem>,
     val featuredItems: List<BaseItem>,
     val latestByView: Map<String, LatestByViewState>,
-)
-
-/** 首页三处来源筛选的读取快照：loadIfNeeded 靠 data class 相等性一次比对三项设置 */
-private data class HomeSourceSelections(
-    val featuredViewIds: List<String>,
-    val continueWatchingViewIds: List<String>,
-    val latestMediaViewIds: List<String>,
 )
 
 private object NoOpHomeBadgeStore : HomeBadgeStore {

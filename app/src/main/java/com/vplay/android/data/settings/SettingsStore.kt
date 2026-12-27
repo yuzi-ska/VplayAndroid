@@ -1,12 +1,3 @@
-/*
- * 创建时间：2026-07-02 15:50:00
- *
- * 用户设置存储：图片缓存上限与数据缓存上限，统一进 vplay_settings，不散落新 store。
- *
- * 图片缓存上限是 Coil DiskCache 构建期参数，修改后重启应用生效；
- * 数据缓存上限由 FileContentCacheStore 每次写入后读取，立即生效。
- */
-
 package com.vplay.android.data.settings
 
 import android.content.Context
@@ -25,9 +16,11 @@ import com.vplay.android.data.session.SessionTokenProtector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.vplay.android.core.util.UrlUtil
+import com.vplay.android.core.util.runCatchingCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -212,7 +205,33 @@ data class DanmakuService(
     override fun toString() = "DanmakuService(configured=${baseUrl.isNotEmpty()})"
 }
 
+data class HomeSourceSelections(
+    val featuredViewIds: List<String> = DEFAULT_FEATURED_SOURCE_VIEW_IDS,
+    val continueWatchingViewIds: List<String> = DEFAULT_CONTINUE_WATCHING_VIEW_IDS,
+    val latestMediaViewIds: List<String> = DEFAULT_LATEST_MEDIA_VIEW_IDS,
+)
+
+data class PlaybackPreferences(
+    val preferredSubtitleLanguage: String = DEFAULT_PREFERRED_SUBTITLE_LANGUAGE,
+    val danmakuPreferences: DanmakuPreferences = DanmakuPreferences(),
+    val autoPlayNextEnabled: Boolean = DEFAULT_AUTO_PLAY_NEXT_ENABLED,
+    val displayAspectMode: DisplayAspectMode = DEFAULT_DISPLAY_ASPECT_MODE,
+)
+
+data class SettingsSnapshot(
+    val imageCacheLimitBytes: Long = DEFAULT_IMAGE_CACHE_LIMIT_BYTES,
+    val dataCacheLimitBytes: Long = DEFAULT_DATA_CACHE_LIMIT_BYTES,
+    val monetColorEnabled: Boolean = DEFAULT_MONET_COLOR_ENABLED,
+    val sources: HomeSourceSelections = HomeSourceSelections(),
+    val playback: PlaybackPreferences = PlaybackPreferences(),
+    // 解密失败时由页面保留已加载的服务。
+    val danmakuService: DanmakuService? = DanmakuService(),
+)
+
 interface SettingsStore {
+    suspend fun settingsSnapshot(): SettingsSnapshot
+    suspend fun homeSources(): HomeSourceSelections
+    suspend fun playbackPreferences(): PlaybackPreferences
     suspend fun imageCacheLimitBytes(): Long
     suspend fun setImageCacheLimitBytes(value: Long)
     suspend fun dataCacheLimitBytes(): Long
@@ -220,24 +239,19 @@ interface SettingsStore {
     suspend fun preferredSubtitleLanguage(): String
     suspend fun setPreferredSubtitleLanguage(value: String)
     /**
-     * 片尾是否自动连播下一集。播放器在每次片尾决策时实时读取（不在起播时缓存），
+     * 片尾是否自动连播下一集。播放器在每次片尾决策时重新读取，
      * 因此播放途中在设置页改动，下一集片尾即生效。
      */
     suspend fun autoPlayNextEnabled(): Boolean
     suspend fun setAutoPlayNextEnabled(value: Boolean)
-    suspend fun featuredSourceViewIds(): List<String>
     suspend fun setFeaturedSourceViewIds(viewIds: List<String>)
-    suspend fun continueWatchingViewIds(): List<String>
     suspend fun setContinueWatchingViewIds(viewIds: List<String>)
-    suspend fun latestMediaViewIds(): List<String>
     suspend fun setLatestMediaViewIds(viewIds: List<String>)
     suspend fun danmakuService(): DanmakuService
     suspend fun setDanmakuService(value: DanmakuService)
     suspend fun reserveAutomaticUpdateCheck(nowMs: Long): Boolean
-    suspend fun danmakuPreferences(): DanmakuPreferences
     suspend fun setDanmakuPreferences(preferences: DanmakuPreferences)
     /** 播放器画面比例模式（全局偏好，跨内容记忆） */
-    suspend fun displayAspectMode(): DisplayAspectMode
     suspend fun setDisplayAspectMode(value: DisplayAspectMode)
     /** 全局莫奈取色开关变化流（供根主题 VplayTheme 实时响应，不因无关偏好写入重组） */
     val monetColorEnabledFlow: Flow<Boolean>
@@ -251,6 +265,9 @@ interface SettingsStore {
 
 /** 测试/默认空实现：所有读取返回默认值，写入丢弃 */
 object NoOpSettingsStore : SettingsStore {
+    override suspend fun settingsSnapshot() = SettingsSnapshot()
+    override suspend fun homeSources() = HomeSourceSelections()
+    override suspend fun playbackPreferences() = PlaybackPreferences()
     override suspend fun imageCacheLimitBytes(): Long = DEFAULT_IMAGE_CACHE_LIMIT_BYTES
     override suspend fun setImageCacheLimitBytes(value: Long) = Unit
     override suspend fun dataCacheLimitBytes(): Long = DEFAULT_DATA_CACHE_LIMIT_BYTES
@@ -259,18 +276,13 @@ object NoOpSettingsStore : SettingsStore {
     override suspend fun setPreferredSubtitleLanguage(value: String) = Unit
     override suspend fun autoPlayNextEnabled(): Boolean = DEFAULT_AUTO_PLAY_NEXT_ENABLED
     override suspend fun setAutoPlayNextEnabled(value: Boolean) = Unit
-    override suspend fun featuredSourceViewIds(): List<String> = DEFAULT_FEATURED_SOURCE_VIEW_IDS
     override suspend fun setFeaturedSourceViewIds(viewIds: List<String>) = Unit
-    override suspend fun continueWatchingViewIds(): List<String> = DEFAULT_CONTINUE_WATCHING_VIEW_IDS
     override suspend fun setContinueWatchingViewIds(viewIds: List<String>) = Unit
-    override suspend fun latestMediaViewIds(): List<String> = DEFAULT_LATEST_MEDIA_VIEW_IDS
     override suspend fun setLatestMediaViewIds(viewIds: List<String>) = Unit
     override suspend fun danmakuService() = DanmakuService()
     override suspend fun setDanmakuService(value: DanmakuService) = Unit
     override suspend fun reserveAutomaticUpdateCheck(nowMs: Long): Boolean = false
-    override suspend fun danmakuPreferences(): DanmakuPreferences = DanmakuPreferences()
     override suspend fun setDanmakuPreferences(preferences: DanmakuPreferences) = Unit
-    override suspend fun displayAspectMode(): DisplayAspectMode = DEFAULT_DISPLAY_ASPECT_MODE
     override suspend fun setDisplayAspectMode(value: DisplayAspectMode) = Unit
     override val monetColorEnabledFlow: Flow<Boolean> = flowOf(DEFAULT_MONET_COLOR_ENABLED)
     override suspend fun monetColorEnabled(): Boolean = DEFAULT_MONET_COLOR_ENABLED
@@ -308,7 +320,7 @@ class DataStoreSettingsStore(
     }
 
     override suspend fun imageCacheLimitBytes(): Long {
-        return readLimit(PreferencesKeys.IMAGE_CACHE_LIMIT_BYTES, DEFAULT_IMAGE_CACHE_LIMIT_BYTES)
+        return preferences().limit(PreferencesKeys.IMAGE_CACHE_LIMIT_BYTES, DEFAULT_IMAGE_CACHE_LIMIT_BYTES)
     }
 
     override suspend fun setImageCacheLimitBytes(value: Long) {
@@ -316,23 +328,14 @@ class DataStoreSettingsStore(
     }
 
     override suspend fun dataCacheLimitBytes(): Long {
-        return readLimit(PreferencesKeys.DATA_CACHE_LIMIT_BYTES, DEFAULT_DATA_CACHE_LIMIT_BYTES)
+        return preferences().limit(PreferencesKeys.DATA_CACHE_LIMIT_BYTES, DEFAULT_DATA_CACHE_LIMIT_BYTES)
     }
 
     override suspend fun setDataCacheLimitBytes(value: Long) {
         writeLimit(PreferencesKeys.DATA_CACHE_LIMIT_BYTES, value)
     }
 
-    override suspend fun preferredSubtitleLanguage(): String {
-        return try {
-            context.settingsDataStore.data.firstOrNull()
-                ?.get(PreferencesKeys.PREFERRED_SUBTITLE_LANGUAGE)
-                ?.trim()
-                .orEmpty()
-        } catch (e: IOException) {
-            DEFAULT_PREFERRED_SUBTITLE_LANGUAGE
-        }
-    }
+    override suspend fun preferredSubtitleLanguage() = preferences().subtitleLanguage()
 
     override suspend fun setPreferredSubtitleLanguage(value: String) {
         context.settingsDataStore.edit { preferences ->
@@ -340,18 +343,8 @@ class DataStoreSettingsStore(
         }
     }
 
-    override suspend fun autoPlayNextEnabled(): Boolean {
-        // 与 readLimit 同一语义：偏好属可再生配置，DataStore 读失败回退默认值，
-        // 不能让片尾连播判断把播放链路带崩
-        return try {
-            resolveAutoPlayNextEnabled(
-                context.settingsDataStore.data.firstOrNull()
-                    ?.get(PreferencesKeys.AUTO_PLAY_NEXT_ENABLED),
-            )
-        } catch (e: IOException) {
-            DEFAULT_AUTO_PLAY_NEXT_ENABLED
-        }
-    }
+    override suspend fun autoPlayNextEnabled() =
+        resolveAutoPlayNextEnabled(preferences()[PreferencesKeys.AUTO_PLAY_NEXT_ENABLED])
 
     override suspend fun setAutoPlayNextEnabled(value: Boolean) {
         context.settingsDataStore.edit { preferences ->
@@ -359,16 +352,46 @@ class DataStoreSettingsStore(
         }
     }
 
-    override suspend fun featuredSourceViewIds(): List<String> {
-        return try {
-            val prefs = context.settingsDataStore.data.firstOrNull() ?: return DEFAULT_FEATURED_SOURCE_VIEW_IDS
-            resolveFeaturedSourceViewIds(
-                multiRaw = prefs[PreferencesKeys.FEATURED_SOURCE_VIEW_IDS],
-                legacyRaw = prefs[PreferencesKeys.FEATURED_SOURCE_VIEW_ID_LEGACY],
-            )
-        } catch (e: IOException) {
-            DEFAULT_FEATURED_SOURCE_VIEW_IDS
-        }
+    private suspend fun preferences(): Preferences = try {
+        context.settingsDataStore.data.first()
+    } catch (e: IOException) {
+        emptyPreferences()
+    }
+
+    private fun Preferences.subtitleLanguage() = this[PreferencesKeys.PREFERRED_SUBTITLE_LANGUAGE]?.trim().orEmpty()
+
+    private fun Preferences.sources() = HomeSourceSelections(
+        featuredViewIds = resolveFeaturedSourceViewIds(
+            multiRaw = this[PreferencesKeys.FEATURED_SOURCE_VIEW_IDS],
+            legacyRaw = this[PreferencesKeys.FEATURED_SOURCE_VIEW_ID_LEGACY],
+        ),
+        continueWatchingViewIds = this[PreferencesKeys.CONTINUE_WATCHING_VIEW_IDS]?.let(::decodeSourceViewIds)
+            ?: DEFAULT_CONTINUE_WATCHING_VIEW_IDS,
+        latestMediaViewIds = this[PreferencesKeys.LATEST_MEDIA_VIEW_IDS]?.let(::decodeSourceViewIds)
+            ?: DEFAULT_LATEST_MEDIA_VIEW_IDS,
+    )
+
+    private fun Preferences.playback() = PlaybackPreferences(
+        preferredSubtitleLanguage = subtitleLanguage(),
+        danmakuPreferences = decodeDanmakuPreferences(this[PreferencesKeys.DANMAKU_PREFERENCES]),
+        autoPlayNextEnabled = resolveAutoPlayNextEnabled(this[PreferencesKeys.AUTO_PLAY_NEXT_ENABLED]),
+        displayAspectMode = resolveDisplayAspectMode(this[PreferencesKeys.DISPLAY_ASPECT_MODE]),
+    )
+
+    override suspend fun homeSources() = preferences().sources()
+
+    override suspend fun playbackPreferences() = preferences().playback()
+
+    override suspend fun settingsSnapshot() = withContext(Dispatchers.IO) {
+        val prefs = context.settingsDataStore.data.first()
+        SettingsSnapshot(
+            imageCacheLimitBytes = prefs.limit(PreferencesKeys.IMAGE_CACHE_LIMIT_BYTES, DEFAULT_IMAGE_CACHE_LIMIT_BYTES),
+            dataCacheLimitBytes = prefs.limit(PreferencesKeys.DATA_CACHE_LIMIT_BYTES, DEFAULT_DATA_CACHE_LIMIT_BYTES),
+            monetColorEnabled = resolveMonetColorEnabled(prefs[PreferencesKeys.MONET_COLOR_ENABLED]),
+            sources = prefs.sources(),
+            playback = prefs.playback(),
+            danmakuService = runCatchingCancellable { decodeService(prefs) }.getOrNull(),
+        )
     }
 
     override suspend fun setFeaturedSourceViewIds(viewIds: List<String>) {
@@ -380,30 +403,12 @@ class DataStoreSettingsStore(
         }
     }
 
-    override suspend fun continueWatchingViewIds(): List<String> =
-        readViewIds(PreferencesKeys.CONTINUE_WATCHING_VIEW_IDS, DEFAULT_CONTINUE_WATCHING_VIEW_IDS)
-
     override suspend fun setContinueWatchingViewIds(viewIds: List<String>) {
         writeViewIds(PreferencesKeys.CONTINUE_WATCHING_VIEW_IDS, viewIds)
     }
 
-    override suspend fun latestMediaViewIds(): List<String> =
-        readViewIds(PreferencesKeys.LATEST_MEDIA_VIEW_IDS, DEFAULT_LATEST_MEDIA_VIEW_IDS)
-
     override suspend fun setLatestMediaViewIds(viewIds: List<String>) {
         writeViewIds(PreferencesKeys.LATEST_MEDIA_VIEW_IDS, viewIds)
-    }
-
-    private suspend fun readViewIds(
-        key: Preferences.Key<String>,
-        default: List<String>,
-    ): List<String> {
-        // 与 readLimit 同语义：来源筛选属可再生配置，DataStore 读失败回退默认（全部库）
-        return try {
-            context.settingsDataStore.data.firstOrNull()?.get(key)?.let(::decodeSourceViewIds) ?: default
-        } catch (e: IOException) {
-            default
-        }
     }
 
     private suspend fun writeViewIds(key: Preferences.Key<String>, viewIds: List<String>) {
@@ -414,17 +419,20 @@ class DataStoreSettingsStore(
     }
 
     override suspend fun danmakuService(): DanmakuService = withContext(Dispatchers.IO) {
-        val prefs = context.settingsDataStore.data.firstOrNull() ?: return@withContext DanmakuService()
+        decodeService(context.settingsDataStore.data.first())
+    }
+
+    private fun decodeService(prefs: Preferences): DanmakuService {
         val stored = prefs[PreferencesKeys.DANMAKU_SERVICE]
         if (stored != null) {
             val json = protector.unprotect(stored)
-            return@withContext runCatching { AppJson.decodeFromString<DanmakuService>(json).normalized() }
+            return runCatching { AppJson.decodeFromString<DanmakuService>(json).normalized() }
                 .getOrNull() ?: DanmakuService()
         }
         val url = prefs[PreferencesKeys.LEGACY_DANMAKU_BASE_URL]
             ?.let(protector::unprotect)?.let(UrlUtil::danmakuBaseUrl).orEmpty()
         // 旧路径可能是代理目录或令牌，沿用原请求，编辑时隐藏路径。
-        DanmakuService(url, legacy = '/' in url.substringAfter("://"))
+        return DanmakuService(url, legacy = '/' in url.substringAfter("://"))
     }
 
     override suspend fun setDanmakuService(value: DanmakuService) {
@@ -451,31 +459,10 @@ class DataStoreSettingsStore(
         return due
     }
 
-    override suspend fun danmakuPreferences(): DanmakuPreferences {
-        // 与 readLimit 同语义：偏好属可再生配置，读失败回退默认值
-        return try {
-            decodeDanmakuPreferences(context.settingsDataStore.data.firstOrNull()?.get(PreferencesKeys.DANMAKU_PREFERENCES))
-        } catch (e: IOException) {
-            DanmakuPreferences()
-        }
-    }
-
     override suspend fun setDanmakuPreferences(preferences: DanmakuPreferences) {
         val encoded = encodeDanmakuPreferences(preferences)
         context.settingsDataStore.edit { prefs ->
             prefs[PreferencesKeys.DANMAKU_PREFERENCES] = encoded
-        }
-    }
-
-    override suspend fun displayAspectMode(): DisplayAspectMode {
-        // 与 readLimit 同语义：偏好属可再生配置，读失败回退默认自适应
-        return try {
-            resolveDisplayAspectMode(
-                context.settingsDataStore.data.firstOrNull()
-                    ?.get(PreferencesKeys.DISPLAY_ASPECT_MODE),
-            )
-        } catch (e: IOException) {
-            DEFAULT_DISPLAY_ASPECT_MODE
         }
     }
 
@@ -498,16 +485,8 @@ class DataStoreSettingsStore(
             .distinctUntilChanged()
     }
 
-    override suspend fun monetColorEnabled(): Boolean {
-        return try {
-            resolveMonetColorEnabled(
-                context.settingsDataStore.data.firstOrNull()
-                    ?.get(PreferencesKeys.MONET_COLOR_ENABLED),
-            )
-        } catch (e: IOException) {
-            DEFAULT_MONET_COLOR_ENABLED
-        }
-    }
+    override suspend fun monetColorEnabled() =
+        resolveMonetColorEnabled(preferences()[PreferencesKeys.MONET_COLOR_ENABLED])
 
     override suspend fun setMonetColorEnabled(value: Boolean) {
         context.settingsDataStore.edit { prefs ->
@@ -515,16 +494,8 @@ class DataStoreSettingsStore(
         }
     }
 
-    private suspend fun readLimit(key: Preferences.Key<Long>, default: Long): Long {
-        // DataStore 文件损坏读失败回退默认值；上限属可再生配置，不值得让图片加载链路崩溃
-        val stored = try {
-            context.settingsDataStore.data.firstOrNull()?.get(key)
-        } catch (e: IOException) {
-            null
-        } ?: return default
-        // 历史脏数据（非正数）回退默认，避免上限为 0 把缓存全清
-        return if (stored > 0L) stored else default
-    }
+    private fun Preferences.limit(key: Preferences.Key<Long>, default: Long) =
+        this[key]?.takeIf { it > 0L } ?: default
 
     private suspend fun writeLimit(key: Preferences.Key<Long>, value: Long) {
         context.settingsDataStore.edit { preferences ->

@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-22 12:00:00
- *
  * EmbyRepository 实现：桥接 domain 契约与 data/emby 层。
  *
  * 设计原则：

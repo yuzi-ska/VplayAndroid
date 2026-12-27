@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-09-09 12:00:00
- *
  * 播放器队列命令决策矩阵的行为测试：
  * media3 对单条可 seek 的 MediaItem 恒报 SEEK_TO_PREVIOUS 可用（原生语义"回本集开头"）、
  * 恒不报 SEEK_TO_NEXT，与播放列表语义相悖。决策函数必须让四个 SEEK 命令完全跟随
@@ -13,8 +11,31 @@ import androidx.media3.common.Player
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.lang.reflect.Proxy
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class PlayerQueueCommandsTest {
+    @Test
+    fun availableCommands_readsQueueOnceAndPreservesOrdinaryCommands() {
+        val base = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS).build()
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            if (method.name == "getAvailableCommands") base else null
+        } as Player
+        var next = 0
+        var previous = 0
+        val wrapper = createQueueCommandsPlayer(player, { next++; true }, {}, { previous++; false }, {})
+        val commands = wrapper.availableCommands
+        assertTrue(commands.contains(Player.COMMAND_PLAY_PAUSE))
+        assertTrue(commands.contains(Player.COMMAND_SEEK_TO_NEXT))
+        assertEquals(false, commands.contains(Player.COMMAND_SEEK_TO_PREVIOUS))
+        assertEquals(1, next)
+        assertEquals(1, previous)
+    }
 
     @Test
     fun movieWithoutQueue_nextAndPrevBothDenied() {

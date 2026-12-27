@@ -14,7 +14,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 
-/** 创建时间：2026-10-13 12:00:00。对真实 Release 的系统字体与 Media3 Canvas 做像素契约。 */
+/** 对真实 Release 的系统字体与 Media3 Canvas 做像素契约。 */
 class SubtitleCueLayoutTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val corpus = listOf(

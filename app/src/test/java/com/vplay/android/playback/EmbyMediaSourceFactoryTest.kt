@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-24 16:30:00
- *
  * EmbyMediaSourceFactory 单测：验证 mediaId 编解码往返的稳定性。
  *
  * 重点验证「MediaItem 重建契约」：MediaController 跨进程会丢 localConfiguration，

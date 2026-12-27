@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-26 12:00:00
- *
  * PlayerViewModel 测试：播放会话加载、切集竞态守卫、媒体启动指令下发与错误路径。
  */
 
@@ -11,16 +9,19 @@ import com.vplay.android.core.network.EmbyHttpException
 import com.vplay.android.data.settings.DEFAULT_DISPLAY_ASPECT_MODE
 import com.vplay.android.data.settings.DisplayAspectMode
 import com.vplay.android.data.settings.NoOpSettingsStore
+import com.vplay.android.data.settings.PlaybackPreferences
 import com.vplay.android.data.settings.SettingsStore
 import com.vplay.android.domain.model.BaseItem
 import com.vplay.android.domain.model.Chapter
 import com.vplay.android.domain.model.EmbySession
 import com.vplay.android.domain.model.ItemsPage
 import com.vplay.android.domain.model.PlayMethod
+import com.vplay.android.domain.model.PlaybackPlaylistSeed
 import com.vplay.android.domain.model.PlaybackSession
 import com.vplay.android.domain.model.RandomPlaybackQueueSeed
+import com.vplay.android.domain.model.SeekThumbnails
 import com.vplay.android.domain.model.UserItemData
-import com.vplay.android.playback.PendingPlaybackOptions
+import com.vplay.android.playback.PlaybackOptions
 import com.vplay.android.playback.PlaybackPlaylistRegistry
 import com.vplay.android.playback.PlaybackSessionRegistry
 import com.vplay.android.playback.RandomPlaybackQueueRegistry
@@ -63,7 +64,6 @@ class PlayerViewModelTest {
         PlaybackPlaylistRegistry.clear()
         RandomPlaybackQueueRegistry.clear()
         PlaybackSessionRegistry.clear()
-        PendingPlaybackOptions.set()
     }
 
     @After
@@ -72,7 +72,6 @@ class PlayerViewModelTest {
         PlaybackPlaylistRegistry.clear()
         RandomPlaybackQueueRegistry.clear()
         PlaybackSessionRegistry.clear()
-        PendingPlaybackOptions.set()
     }
 
     private fun playbackSession(itemId: String) = PlaybackSession(
@@ -120,7 +119,9 @@ class PlayerViewModelTest {
     private fun viewModel(
         repository: FakeEmbyRepository = PlayableRepository(),
         settingsStore: SettingsStore = NoOpSettingsStore,
+        options: PlaybackOptions? = null,
     ) = PlayerViewModel(
+        initialOptions = options,
         embyRepository = repository,
         sessionRepository = FakeSessionRepository(savedSession = session),
         settingsStore = settingsStore,
@@ -131,11 +132,52 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun seekThumbnails_afterRenewal_usesCurrentAccountForIndexAndPreview() = runTest(testDispatcher) {
+        val renewed = session.copy(accessToken = "renewed")
+        val repository = object : PlayableRepository() {
+            override suspend fun startPlayback(
+                session: EmbySession, itemId: String, mediaSourceId: String?, audioIndex: Int?, subtitleIndex: Int?,
+            ) = playbackSession(itemId).copy(httpHeaders = mapOf("X-Emby-Token" to session.accessToken))
+
+            override suspend fun getSeekThumbnails(session: EmbySession, itemId: String, mediaSourceId: String?) =
+                SeekThumbnails(itemId, mediaSourceId, emptyList()).also {
+                    assertEquals(renewed, session)
+                }
+        }
+        val vm = viewModel(repository)
+        vm.load("a", null)
+        val mediaId = vm.uiState.value.mediaLaunch!!.mediaId
+        consumePendingMediaLaunch(vm)
+        PlaybackSessionRegistry.forAccount(mediaId, renewed)
+        assertNotNull(vm.loadSeekThumbnails(mediaId))
+        assertEquals(renewed, vm.uiState.value.session)
+        vm.onPlayerExit()
+        assertNull(vm.loadSeekThumbnails(mediaId))
+    }
+
+    @Test
+    fun controllerTransition_discardsPendingMetadataOfPreviousItem() = runTest(testDispatcher) {
+        val pending = CompletableDeferred<BaseItem>()
+        val vm = viewModel(object : PlayableRepository() {
+            override suspend fun getUserItem(session: EmbySession, itemId: String, query: Map<String, Any?>) =
+                pending.await()
+        })
+        vm.load("a", null)
+        consumePendingMediaLaunch(vm)
+        vm.onMediaItemTransition("b")
+        pending.complete(BaseItem("a", "Old title", "Movie", chapters = listOf(Chapter(100L, chapterIndex = 0))))
+        advanceUntilIdle()
+        assertEquals("b", vm.uiState.value.currentItemId)
+        assertEquals("", vm.uiState.value.currentItemName)
+        assertTrue(vm.uiState.value.chapters.isEmpty())
+    }
+
+    @Test
     fun seekThumbnails_onlyLoadOnDemandForMatchingMediaAndDiscardLateResults() = runTest(testDispatcher) {
-        val pending = CompletableDeferred<com.vplay.android.domain.model.SeekThumbnails>()
+        val pending = CompletableDeferred<SeekThumbnails>()
         var requests = 0
         val repository = object : PlayableRepository() {
-            override suspend fun getSeekThumbnails(session: EmbySession, itemId: String, mediaSourceId: String?): com.vplay.android.domain.model.SeekThumbnails? {
+            override suspend fun getSeekThumbnails(session: EmbySession, itemId: String, mediaSourceId: String?): SeekThumbnails? {
                 requests++
                 assertEquals("a", itemId)
                 assertEquals("source-a", mediaSourceId)
@@ -153,7 +195,7 @@ class PlayerViewModelTest {
         vm.load("b", null)
         advanceUntilIdle()
         val replacementMediaId = checkNotNull(vm.uiState.value.mediaLaunch).mediaId
-        pending.complete(com.vplay.android.domain.model.SeekThumbnails("a", "source-a", emptyList()))
+        pending.complete(SeekThumbnails("a", "source-a", emptyList()))
         assertNull(result.await())
         vm.onPlayerExit()
         assertNull(vm.loadSeekThumbnails(replacementMediaId))
@@ -334,7 +376,7 @@ class PlayerViewModelTest {
                         titleRequests += 1
                         return pendingTitle.await()
                     }
-                    return BaseItem(id = itemId, name = "", type = "Movie")
+                    throw java.io.IOException("combined metadata unavailable")
                 }
             }
             val vm = viewModel(repository)
@@ -407,9 +449,9 @@ class PlayerViewModelTest {
                             titleCancelled.complete(Unit)
                         }
                     }
-                    return BaseItem(id = itemId, name = "", type = "Movie")
+                    throw java.io.IOException("combined metadata unavailable")
                 }
-                return super.getUserItem(session, itemId, query)
+                return super.getUserItem(session, itemId, query).copy(chapters = newChapters)
             }
         }
         val vm = viewModel(repository)
@@ -819,7 +861,67 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun load_movieWithoutSeed_resolvesDisplayNameFromLightweightQuery() = runTest(testDispatcher) {
+    fun detailPlayback_reusesCurrentEpisodeForTitleAndArtwork() = runTest(testDispatcher) {
+        var reads = 0
+        val episodes = object : AbstractList<BaseItem>() {
+            override val size = 10
+            override fun get(index: Int): BaseItem {
+                reads++
+                return episodeItem("e-$index", "Episode $index", 1, index)
+            }
+        }
+        PlaybackPlaylistRegistry.put(PlaybackPlaylistSeed(session.userId, "show", "season", episodes, "e-9"))
+        val vm = viewModel()
+        vm.load("e-9", null)
+        assertEquals("Episode 9", vm.uiState.value.currentItemName)
+        // 一次定位，按下标取当前集。后续查询按钮可用性不再扫描或读取条目。
+        assertEquals(episodes.size + 1, reads)
+        repeat(10) {
+            assertTrue(vm.hasPreviousInQueue())
+            assertFalse(vm.hasNextInQueue())
+        }
+        assertEquals(episodes.size + 1, reads)
+    }
+
+    @Test
+    fun directEpisode_keepsMetadataWhenSeasonFails_andDoesNotRefetch() = runTest(testDispatcher) {
+        val chapters = listOf(Chapter(startPositionTicks = 100L, chapterIndex = 0))
+        var itemRequests = 0
+        var chapterRequests = 0
+        var seasonRequests = 0
+        val repository = object : PlayableRepository() {
+            override suspend fun getUserItem(session: EmbySession, itemId: String, query: Map<String, Any?>): BaseItem {
+                itemRequests++
+                return episodeItem(itemId, "Pilot", 1, 1).copy(
+                    seriesId = "series", seasonId = "season",
+                    chapters = if ("Chapters" in query["Fields"].toString().split(',')) chapters else emptyList(),
+                )
+            }
+
+            override suspend fun getItemChapters(session: EmbySession, itemId: String): List<Chapter> {
+                chapterRequests++
+                return chapters
+            }
+
+            override suspend fun getShowEpisodes(session: EmbySession, seriesId: String, query: Map<String, Any?>): ItemsPage<BaseItem> {
+                seasonRequests++
+                throw java.io.IOException("season unavailable")
+            }
+        }
+        val vm = viewModel(repository)
+        vm.load("one", null)
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        assertEquals("Pilot", state.currentItemName)
+        assertEquals(chapters, state.chapters)
+        assertNull(state.playlistSeed)
+        assertEquals(1, seasonRequests)
+        assertEquals(1, itemRequests)
+        assertEquals(0, chapterRequests)
+    }
+
+    @Test
+    fun load_movieWithoutSeed_resolvesDisplayNameFromItem() = runTest(testDispatcher) {
         val vm = viewModel()
         vm.load("m-1", resumeTicks = null)
 
@@ -849,7 +951,7 @@ class PlayerViewModelTest {
                     }
                     return BaseItem(id = itemId, name = "Late title", type = "Movie")
                 }
-                return BaseItem(id = itemId, name = "", type = "Movie")
+                throw java.io.IOException("combined metadata unavailable")
             }
         }
         val vm = viewModel(repository)
@@ -998,6 +1100,7 @@ class PlayerViewModelTest {
     private class FakeAutoPlaySettingsStore(
         var autoPlayNext: Boolean = true,
     ) : SettingsStore by NoOpSettingsStore {
+        override suspend fun playbackPreferences() = PlaybackPreferences(autoPlayNextEnabled = autoPlayNext)
         override suspend fun autoPlayNextEnabled(): Boolean = autoPlayNext
         override suspend fun setAutoPlayNextEnabled(value: Boolean) {
             autoPlayNext = value
@@ -1047,6 +1150,7 @@ class PlayerViewModelTest {
         val store = object : SettingsStore by NoOpSettingsStore {
             var saved = true
             var writes = 0
+            override suspend fun playbackPreferences() = PlaybackPreferences(autoPlayNextEnabled = saved)
             override suspend fun autoPlayNextEnabled() = saved
             override suspend fun setAutoPlayNextEnabled(value: Boolean) {
                 if (++writes == 1) {
@@ -1090,7 +1194,7 @@ class PlayerViewModelTest {
     fun setDisplayAspectMode_reflectsStateAndPersists() = runTest(testDispatcher) {
         val store = object : SettingsStore by NoOpSettingsStore {
             var saved: DisplayAspectMode = DEFAULT_DISPLAY_ASPECT_MODE
-            override suspend fun displayAspectMode() = saved
+            override suspend fun playbackPreferences() = PlaybackPreferences(displayAspectMode = saved)
             override suspend fun setDisplayAspectMode(value: DisplayAspectMode) {
                 saved = value
             }
@@ -1103,7 +1207,7 @@ class PlayerViewModelTest {
         advanceUntilIdle()
 
         assertEquals(DisplayAspectMode.RATIO_16_9, vm.uiState.value.displayAspectMode)
-        assertEquals(DisplayAspectMode.RATIO_16_9, store.displayAspectMode())
+        assertEquals(DisplayAspectMode.RATIO_16_9, store.playbackPreferences().displayAspectMode)
     }
 
     @Test
@@ -1526,8 +1630,7 @@ class PlayerViewModelTest {
         val repository = PlayableRepository().apply {
             failNextStartPlayback = EmbyHttpException("Items/item-1/PlaybackInfo", 500)
         }
-        PendingPlaybackOptions.set(mediaSourceId = "source-4k", audioIndex = 2, subtitleIndex = 5)
-        val vm = viewModel(repository)
+        val vm = viewModel(repository, options = PlaybackOptions("item-1", "source-4k", 2, 5))
 
         vm.load("item-1", resumeTicks = null)
         assertEquals(PlayerFailureKind.Server, vm.uiState.value.error?.kind)
@@ -1546,8 +1649,7 @@ class PlayerViewModelTest {
     fun retry_afterSuccessfulLoad_doesNotReplayConsumedOptions() = runTest(testDispatcher) {
         // 成功路径保持“已消费”：起播成功后的重试不重新套用详情页预选
         val repository = PlayableRepository()
-        PendingPlaybackOptions.set(mediaSourceId = "source-4k", audioIndex = 2, subtitleIndex = 5)
-        val vm = viewModel(repository)
+        val vm = viewModel(repository, options = PlaybackOptions("item-1", "source-4k", 2, 5))
 
         vm.load("item-1", resumeTicks = null)
         vm.updateError(PlayerPlaybackError(PlayerFailureKind.Network, "itemId=item-1"))
@@ -1558,18 +1660,18 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun onPlayerExit_discardsRestoredDetailPageOptions() = runTest(testDispatcher) {
+    fun failedStart_doesNotShareOptionsWithAnotherPlayer() = runTest(testDispatcher) {
         val repository = PlayableRepository().apply {
             failNextStartPlayback = EmbyHttpException("Items/item-1/PlaybackInfo", 500)
         }
-        PendingPlaybackOptions.set(mediaSourceId = "source-4k", audioIndex = 2, subtitleIndex = 5)
-        val vm = viewModel(repository)
+        val vm = viewModel(repository, options = PlaybackOptions("item-1", "source-4k", 2, 5))
 
         vm.load("item-1", resumeTicks = null)
         vm.onPlayerExit()
 
         // 失败的预选不能留到下一次播放（很可能是另一个条目）时误用
-        assertNull(PendingPlaybackOptions.take().mediaSourceId)
+        viewModel(repository).load("item-2", null)
+        assertEquals(Triple<String?, Int?, Int?>(null, null, null), repository.startPlaybackOptions.last())
     }
 
     @Test
@@ -1819,8 +1921,8 @@ class PlayerViewModelTest {
                 )
             }
         }
-        PendingPlaybackOptions.set(mediaSourceId = "src-1080p-sdr", audioIndex = null, subtitleIndex = null)
         val vm = PlayerViewModel(
+            initialOptions = PlaybackOptions("movie-1", "src-1080p-sdr"),
             embyRepository = repo,
             sessionRepository = sessionRepo,
             settingsStore = NoOpSettingsStore,

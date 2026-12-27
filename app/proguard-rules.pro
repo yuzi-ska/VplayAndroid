@@ -1,5 +1,3 @@
-# 创建时间：2026-06-20 12:00:00
-#
 # R8 keep 规则：AGP 8.13.2 fullMode 默认开启。
 # 现代 AndroidX 库（kotlinx.serialization 1.8.0 / OkHttp 5.4.0 / Coil 3.2.0 /
 # Media3 1.10.1 / Compose BOM 2026.06.00 / DataStore 1.1.7）均自带 consumer rules，

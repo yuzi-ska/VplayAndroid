@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-09-25 13:10:00
- *
  * 视频矩形测试：竖屏黑边、宽片源左右贴边、尺寸未知退化为容器。
  */
 
@@ -95,7 +93,7 @@ class DanmakuVideoRectTest {
     fun stretchAndCrop_keepFitBand_forDanmakuLayout() {
         // 拉伸/裁剪只是画面形变，弹幕布局不跟随形变：仍取片源的 contain 展示带。
         // 横屏 2400x1080 容器 + 2.40 片源：contain = 2400x1000，上下各 40。
-        // 若返回整容器，竖屏下弹幕会顶到屏幕最上沿（2026-10-05 真机回归）。
+        // 若返回整容器，竖屏下弹幕会顶到屏幕最上沿。
         listOf(DisplayAspectMode.STRETCH, DisplayAspectMode.CROP).forEach { mode ->
             val rect = danmakuVideoRect(
                 containerWidthPx = 2400f,

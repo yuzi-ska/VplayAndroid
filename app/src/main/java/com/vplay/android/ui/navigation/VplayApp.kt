@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-10 16:53:46
- *
  * Compose 根编排：集中管理顶层导航、底栏 settle 刷新和共享过渡，避免 Activity 混入页面业务。
  */
 
@@ -48,7 +46,9 @@ import com.vplay.android.ui.settings.ReleaseDialog
 import com.vplay.android.ui.settings.ReleaseUpdateViewModel
 import com.vplay.android.core.di.AppContainer
 import com.vplay.android.core.log.Logger
+import com.vplay.android.domain.model.EmbySession
 import com.vplay.android.playback.PlaybackService
+import com.vplay.android.playback.PlaybackSessionRegistry
 import com.vplay.android.playback.clearPlaybackNavigationRegistries
 import com.vplay.android.ui.components.currentWindowWidthDp
 import com.vplay.android.ui.components.isExpandedWidth
@@ -281,7 +281,9 @@ internal suspend fun handleAuthExpiry(
 }
 
 /** 会话结束时停掉媒体服务里的播放：复用播放器退出语义，清空播放项后服务自行 stopSelf。 */
-internal fun stopPlaybackForSessionEnd(context: Context) {
+internal fun stopPlaybackForSessionEnd(context: Context, remaining: EmbySession? = null) {
+    val targets = PlaybackSessionRegistry.mediaIdsToStop(remaining)
+    if (targets.isEmpty()) return
     val future = MediaController.Builder(
         context,
         SessionToken(context, ComponentName(context, PlaybackService::class.java)),
@@ -292,7 +294,9 @@ internal fun stopPlaybackForSessionEnd(context: Context) {
         {
             mainHandler.post {
                 try {
-                    stopPlaybackForExit(future.get())
+                    val player = future.get()
+                    val id = player.currentMediaItem?.mediaId
+                    if (id in targets) stopPlaybackForExit(player)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Logger.w(TAG, "stop playback on session end failed", e)

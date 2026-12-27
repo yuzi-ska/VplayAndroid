@@ -98,6 +98,23 @@ class EmbyNetworkSafetyTest {
         }
     }
 
+    @Test fun mediaRedirect_stripsCopiedQueryEvenWhenHeaderWasRenewed() {
+        MockWebServer().use { source ->
+            MockWebServer().use { target ->
+                val client = OkHttpFactory.create()
+                val redirected = target.url("/video?api_key=old-token&signature=cdn")
+                source.enqueue(MockResponse().setResponseCode(302).addHeader("Location", redirected))
+                target.enqueue(MockResponse().setBody("media"))
+                val request = Request.Builder().url(source.url("/video?api_key=old-token"))
+                    .header("X-Emby-Token", "new-token").build()
+                client.newCall(request).execute().use { assertEquals("media", it.body.string()) }
+                val received = target.takeRequest()
+                assertNull(received.getHeader("X-Emby-Token"))
+                assertEquals("/video?signature=cdn", received.path)
+            }
+        }
+    }
+
     @Test fun redirects_keepSameOriginAuth_butStripForeignCredentials() = runBlocking {
         val source = MockWebServer()
         val target = MockWebServer()

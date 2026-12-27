@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-24 12:00:00
- *
  * Emby MediaItem 工厂：将 domain.PlaybackSession 转换为 Media3 MediaItem。
  *
  * 关键实现点：
@@ -19,6 +17,7 @@ package com.vplay.android.playback
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -332,23 +331,11 @@ object EmbyMediaSourceFactory {
         return DefaultDataSource.Factory(context, okHttpDataSourceFactory)
     }
 
-    /**
-     * 创建一个动态 DataSource.Factory，每次打开时从 PlaybackSessionRegistry 查询当前 mediaId 对应的 headers。
-     *
-     * 为什么需要动态 Factory：
-     * - ExoPlayer 的 mediaSourceFactory 只能在构建时设置一次
-     * - 不同 mediaId 需要不同的认证 headers
-     * - 每次打开 DataSource 时动态从 Registry 获取当前 session 的 headers
-     *
-     * @param context Android Context
-     * @param okHttpClient OkHttpClient 实例（来自 AppContainer）
-     * @param currentMediaIdProvider 提供当前播放的 mediaId 的函数
-     * @return DataSource.Factory
-     */
+    /** 加载器固定使用建源时的媒体 ID，重新打开时读取该媒体的最新凭据。 */
     internal fun createDynamicDataSourceFactory(
         context: Context,
         okHttpClient: OkHttpClient,
-        currentMediaIdProvider: () -> String?,
+        mediaId: String,
         framing: M2tsFraming? = null,
         clipFactory: DataSource.Factory? = null,
     ): DataSource.Factory {
@@ -382,13 +369,8 @@ object EmbyMediaSourceFactory {
                         // 下载与转码在 fetchSubtitleBytes 内完成，其内部 try/finally 保证连接关闭
                         memoryOpen = false
                         memorySource = null
-                        val mediaId = currentMediaIdProvider()
-                        val session = mediaId?.let { PlaybackSessionRegistry.get(it) }
-                        val normalized = fetchSubtitleBytes(
-                            okHttpClient = okHttpClient,
-                            url = subtitleUrl,
-                            headers = session?.httpHeaders ?: emptyMap(),
-                        )
+                        val request = PlaybackSessionRegistry.request(mediaId, subtitleUrl)
+                        val normalized = fetchSubtitleBytes(okHttpClient, request.url, request.headers)
                         memoryOpen = true
                         if (normalized.isEmpty()) return 0L
                         memorySource = ByteArrayDataSource(normalized).also { source ->
@@ -397,22 +379,21 @@ object EmbyMediaSourceFactory {
                         return memorySource!!.open(DataSpec(dataSpec.uri))
                     }
 
-                    val mediaId = currentMediaIdProvider()
-                    val session = mediaId?.let { PlaybackSessionRegistry.get(it) }
-                    val headers = session?.httpHeaders ?: emptyMap()
-
                     if (clipFactory != null) {
                         val ds = clipFactory.createDataSource()
                         transferListeners.forEach(ds::addTransferListener)
                         delegate = ds
                         return ds.open(dataSpec)
                     }
-                    val factory = createDataSourceFactory(context, streamingClient, headers)
+                    val url = dataSpec.uri.toString()
+                    val request = PlaybackSessionRegistry.request(mediaId, url)
+                    val factory = createDataSourceFactory(context, streamingClient, request.headers)
                     val raw = factory.createDataSource()
                     val ds = if (framing == null) raw else M2tsDataSource(raw, framing)
                     transferListeners.forEach(ds::addTransferListener)
                     delegate = ds
-                    return ds.open(dataSpec)
+                    val spec = if (request.url == url) dataSpec else dataSpec.withUri(request.url.toUri())
+                    return ds.open(spec)
                 }
 
                 override fun getUri(): Uri? {
@@ -443,25 +424,21 @@ object EmbyMediaSourceFactory {
     internal fun createPlaybackMediaSourceFactory(
         context: Context,
         okHttpClient: OkHttpClient,
-        currentMediaIdProvider: () -> String?,
     ): MediaSource.Factory {
         val subtitleParsers = ExternalSubtitleParserFactory()
-        val normal = DefaultMediaSourceFactory(createDynamicDataSourceFactory(context, okHttpClient, currentMediaIdProvider))
-            .setSubtitleParserFactory(subtitleParsers)
+        val supported by lazy { DefaultMediaSourceFactory(context).supportedTypes }
         return object : MediaSource.Factory {
             private var drmProvider: DrmSessionManagerProvider? = null
             private var errorPolicy: LoadErrorHandlingPolicy? = null
             override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory {
                 drmProvider = provider
-                normal.setDrmSessionManagerProvider(provider)
                 return this
             }
             override fun setLoadErrorHandlingPolicy(policy: LoadErrorHandlingPolicy): MediaSource.Factory {
                 errorPolicy = policy
-                normal.setLoadErrorHandlingPolicy(policy)
                 return this
             }
-            override fun getSupportedTypes(): IntArray = normal.supportedTypes
+            override fun getSupportedTypes(): IntArray = supported
             override fun createMediaSource(mediaItem: MediaItem): MediaSource {
                 val session = PlaybackSessionRegistry.get(mediaItem.mediaId)
                 // Emby 也会把 static 原始镜像标为 DirectStream；真实 Range/UDF 校验才是读取门槛。
@@ -473,10 +450,9 @@ object EmbyMediaSourceFactory {
                 val candidate = session != null && session.playMethod != PlayMethod.Transcode && (
                     session.container?.lowercase() in setOf("bluray", "m2ts", "mpegts", "ts") ||
                         session.fileName?.endsWith(".m2ts", ignoreCase = true) == true)
-                if (!candidate) return normal.createMediaSource(mediaItem)
-                val framing = M2tsFraming()
-                val dataSource = createDynamicDataSourceFactory(context, okHttpClient, { mediaItem.mediaId }, framing)
-                val extractors = ExtractorsFactory {
+                val framing = if (candidate) M2tsFraming() else null
+                val dataSource = createDynamicDataSourceFactory(context, okHttpClient, mediaItem.mediaId, framing)
+                val extractors = if (framing == null || session == null) DefaultExtractorsFactory() else ExtractorsFactory {
                     if (framing.packetSize == 192) {
                         val clock = TimestampAdjuster(0)
                         val ts = TsExtractor(

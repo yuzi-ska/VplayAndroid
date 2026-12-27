@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-02 17:20:00
- *
  * DetailViewModel 缓存行为测试：快照先行渲染、拉新替换、失败保留、收藏切换同步快照。
  */
 
@@ -47,6 +45,16 @@ class DetailViewModelCacheTest {
     }
 
     @Test
+    fun load_withoutSupplementalContent_writesOnlyOneSnapshot() = runTest(testDispatcher) {
+        val cache = FakeContentCacheStore()
+        val repo = GatedDetailFakeRepository(BaseItem(id = "item-1", name = "Film", type = "Movie"))
+        val vm = DetailViewModel(repo, FakeSessionRepository(testSession), cache)
+        vm.load("item-1")
+        repo.gate.complete(Unit)
+        assertEquals(1, cache.putCount)
+    }
+
+    @Test
     fun load_withCachedSnapshot_showsCachedThenReplacesWithFresh() = runTest(testDispatcher) {
         val cache = FakeContentCacheStore()
         cache.put(ContentCacheKeys.detail("item-1"), cachedSnapshot(), PersistedDetailSnapshot.serializer())
@@ -77,6 +85,7 @@ class DetailViewModelCacheTest {
         // 快照写回
         val persisted = cache.get(ContentCacheKeys.detail("item-1"), PersistedDetailSnapshot.serializer())
         assertEquals("Fresh Name", persisted!!.item.name)
+        assertTrue(persisted.people.isEmpty() && persisted.similar.isEmpty())
     }
 
     @Test

@@ -36,7 +36,7 @@ internal class M2tsRangeInterceptor(private val framing: M2tsFraming) : Intercep
     }
 }
 
-/** 创建时间：2026-10-07 15:20:00。为 TS 提供不含蓝光到达时间前缀的虚拟字节地址。 */
+/** 为 TS 提供不含蓝光到达时间前缀的虚拟字节地址。 */
 internal class M2tsPacketReader(
     private val upstream: DataReader,
     skip: Int = 0,

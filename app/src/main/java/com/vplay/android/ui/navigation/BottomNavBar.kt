@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-28 10:30:00
- *
  * 底部导航栏：Material 3 NavigationBar，4 个顶级 tab（首页/媒体库/收藏/设置）。
  *
  * 为什么用 NavigationBar 而非旧 BottomNavigation：

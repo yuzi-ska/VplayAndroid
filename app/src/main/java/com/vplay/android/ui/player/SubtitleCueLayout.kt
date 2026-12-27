@@ -8,7 +8,6 @@
  * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
  * See the License for the specific language governing permissions and limitations under the License.
  *
- * 创建时间：2026-10-13 12:00:00。
  * 测量遵循 Media3 1.10.1 SubtitlePainter / CanvasSubtitleOutput 的 StaticLayout、padding 与锚点语义。
  * Android 排版负责 Unicode、系统字体回退和自动换行；纯几何避让不判断字幕轨语言。
  */

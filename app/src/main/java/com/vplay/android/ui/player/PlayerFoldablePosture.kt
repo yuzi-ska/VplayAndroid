@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-11-25 13:30:00
- *
  * 折叠屏姿态状态机与方向策略：统一收口 Jetpack WindowManager 的 FoldingFeature 采集、
  * 150ms 临界角防抖、Tabletop 悬停上下分屏判定以及大屏/折叠屏播放页方向策略。
  *

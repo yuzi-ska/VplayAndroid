@@ -1,32 +1,3 @@
-/*
- * 创建时间：2026-06-24 12:00:00
- *
- * Vplay 导航主机：Jetpack Compose Navigation 的 NavHost 配置。
- *
- * M5 变更：
- * - Detail 路由使用 DetailViewModel（viewModelFactory DSL 就地注入依赖）
- * - DetailScreen 新增 onNavigateToPerson 参数
- * - Library 路由改为 onNavigateToDetail（跳转到详情而非直接播放）
- * - 移除 Library 的临时测试入口
- * - 添加 Favorites 路由和导航
- * - 添加 Person 路由和导航
- *
- * H3 变更（2026-06-28）：
- * - LibraryScreen 移除 onNavigateToFavorites 参数（底栏导航替代）
- * - FavoritesScreen 移除 onNavigateBack 参数（底栏导航替代）
- * - PlayerScreen 添加 resumeTicks seekTo 逻辑
- *
- * 导航链路（H2）：
- * - Home → Detail → Player
- * - Home → Detail → Person
- * - Library ↔ Favorites（通过底栏）
- * - Library → Detail → Player
- * - Library → Detail → Person
- * - Favorites → Detail → Player
- * - Detail → Player
- * - Detail → Person → Detail
- */
-
 package com.vplay.android.ui.navigation
 
 import androidx.compose.animation.core.tween
@@ -53,6 +24,7 @@ import com.vplay.android.domain.model.resolvePlaybackPositionTicks
 import com.vplay.android.playback.PendingPlaybackOptions
 import com.vplay.android.playback.PlaybackPlaylistRegistry
 import com.vplay.android.playback.clearPlaybackNavigationRegistries
+import com.vplay.android.ui.account.AccountUiState
 import com.vplay.android.ui.account.AccountViewModel
 import com.vplay.android.ui.detail.DetailScreen
 import com.vplay.android.ui.detail.DetailViewModel
@@ -93,7 +65,6 @@ fun VplayNavHost(
     modifier: Modifier = Modifier,
 ) {
     val playFromList: (BaseItem) -> Unit = { item ->
-        PendingPlaybackOptions.set()
         navController.navigate(Routes.playerRoute(item.id, resolvePlaybackPositionTicks(item)))
     }
     NavHost(
@@ -173,7 +144,6 @@ fun VplayNavHost(
                     navController.navigate(Routes.detailRoute(itemId))
                 },
                 onNavigateToPlayer = { itemId, resumeTicks ->
-                    PendingPlaybackOptions.set()
                     navController.navigate(Routes.playerRoute(itemId, resumeTicks))
                 },
                 animatedVisibilityScope = this,
@@ -192,7 +162,8 @@ fun VplayNavHost(
                 onAccountChanged = {
                     clearPlaybackNavigationRegistries()
                     // 切号后旧会话的音频不能继续放：与登出共用同一份停播实现
-                    stopPlaybackForSessionEnd(context)
+                    val account = (accountViewModel.uiState.value as? AccountUiState.Ready)?.currentAccount
+                    stopPlaybackForSessionEnd(context, account)
                     navController.clearBackStack(Routes.FAVORITES)
                     navController.clearBackStack(Routes.SETTINGS)
                     navController.clearBackStack(Routes.LIBRARY)
@@ -266,8 +237,7 @@ fun VplayNavHost(
                 },
             )
 
-            // LaunchedEffect 触发加载
-            androidx.compose.runtime.LaunchedEffect(itemId) {
+            LaunchedEffect(itemId) {
                 detailViewModel.load(itemId)
             }
 
@@ -277,9 +247,10 @@ fun VplayNavHost(
                 onNavigateBack = {
                     navController.popBackStack()
                 },
-                onNavigateToPlayer = { playerItemId, resumeTicks, playlistSeed ->
+                onNavigateToPlayer = { options, resumeTicks, playlistSeed ->
+                    PendingPlaybackOptions.set(options)
                     playlistSeed?.let(PlaybackPlaylistRegistry::put)
-                    navController.navigate(Routes.playerRoute(playerItemId, resumeTicks))
+                    navController.navigate(Routes.playerRoute(options.itemId, resumeTicks))
                 },
                 onNavigateToPerson = { personId ->
                     navController.navigate(Routes.personRoute(personId))
@@ -289,11 +260,6 @@ fun VplayNavHost(
                 onNavigateToDetail = { targetItemId ->
                     if (targetItemId != itemId) {
                         navController.navigate(Routes.detailRoute(targetItemId))
-                    }
-                },
-                onSwitchEpisode = { targetEpisodeId ->
-                    if (targetEpisodeId != itemId) {
-                        navController.navigate(Routes.detailRoute(targetEpisodeId))
                     }
                 },
                 // 所属剧集：栈内已有该 Series 时 pop 回去，保留滚动；否则再 push
@@ -464,6 +430,7 @@ fun VplayNavHost(
             )
         ) { backStackEntry ->
             val resumeTicks = backStackEntry.arguments?.getLong("resumeTicks") ?: 0L
+            val itemId = backStackEntry.arguments?.getString("itemId").orEmpty()
             val playerViewModel: PlayerViewModel = viewModel(
                 factory = viewModelFactory {
                     initializer {
@@ -472,12 +439,13 @@ fun VplayNavHost(
                             sessionRepository = appContainer.sessionRepository,
                             settingsStore = appContainer.settingsStore,
                             danmakuSource = appContainer.danmakuSource,
+                            initialOptions = PendingPlaybackOptions.take(itemId),
                         )
                     }
                 },
             )
             PlayerScreen(
-                itemId = backStackEntry.arguments?.getString("itemId") ?: "",
+                itemId = itemId,
                 viewModel = playerViewModel,
                 resumeTicks = resumeTicks.takeIf { it > 0 },
                 onNavigateBack = {

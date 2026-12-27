@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-21 12:00:00
- *
  * 通用列表响应 DTO：ItemsResponse<T> 泛型包装。
  *
  * 泛型设计：可用于 BaseItemDto、ViewDto、PersonDto 等任何类型。

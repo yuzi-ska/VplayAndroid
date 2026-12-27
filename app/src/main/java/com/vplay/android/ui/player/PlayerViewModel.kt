@@ -1,29 +1,10 @@
-/*
- * 创建时间：2026-07-26 12:00:00
- *
- * 播放器 ViewModel：持有播放会话加载、播放列表切集、片尾自动连播决策、跳过片头/片尾标记与错误状态。
- *
- * 边界纪律：
- * - ViewModel 不持有 MediaController/Player：媒体启动通过 mediaLaunch（带自增 token）
- *   下发给 UI，由 PlayerScreen 在 controller 就绪后执行 setMediaItem/prepare/play
- * - isLoading 单一所有权在此：会话加载期由 load/switchTo 维护，
- *   起播后的缓冲态由 UI 层 Player.Listener 经 updatePlayerLoading 回写
- * - PlaybackSessionRegistry / PlaybackPlaylistRegistry 的写入随加载/切集在此完成
- * - 播放失败只有一个字段 error：类别决定文案与可用动作，技术细节只在 detail；
- *   谁写谁清（轨道事实两类只有下一次轨道评估能清，READY 抹不掉）
- * - 片尾是否连播只读 SettingsStore 真值（每次 EOF 实时读，不在起播时缓存），
- *   跨季目标只认真实季集元数据，歧义宁可不播
- */
-
 package com.vplay.android.ui.player
 
-import com.vplay.android.domain.model.SeekThumbnails
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vplay.android.R
 import com.vplay.android.core.log.Logger
-import com.vplay.android.domain.model.Chapter
 import com.vplay.android.core.util.runCatchingCancellable
 import com.vplay.android.data.danmaku.DanmakuSource
 import com.vplay.android.data.danmaku.NoOpDanmakuSource
@@ -34,9 +15,11 @@ import com.vplay.android.data.settings.DisplayAspectMode
 import com.vplay.android.data.settings.NoOpSettingsStore
 import com.vplay.android.data.settings.SettingsStore
 import com.vplay.android.domain.model.BaseItem
+import com.vplay.android.domain.model.Chapter
 import com.vplay.android.domain.model.EmbySession
 import com.vplay.android.domain.model.PlaybackPlaylistSeed
 import com.vplay.android.domain.model.PlaybackSession
+import com.vplay.android.domain.model.SeekThumbnails
 import com.vplay.android.domain.model.createPlaybackPlaylistSeed
 import com.vplay.android.domain.playback.AutoNextTarget
 import com.vplay.android.domain.playback.SkipMarkers
@@ -44,7 +27,7 @@ import com.vplay.android.domain.playback.resolveNextAutoEpisode
 import com.vplay.android.domain.playback.resolveSkipMarkers
 import com.vplay.android.domain.repository.EmbyRepository
 import com.vplay.android.domain.repository.SessionRepository
-import com.vplay.android.playback.PendingPlaybackOptions
+import com.vplay.android.playback.PlaybackOptions
 import com.vplay.android.playback.PlaybackPlaylistRegistry
 import com.vplay.android.playback.PlaybackSessionRegistry
 import com.vplay.android.playback.RandomPlaybackQueueRegistry
@@ -52,12 +35,13 @@ import com.vplay.android.playback.isCurrentPlaylistSwitch
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -99,30 +83,30 @@ class PlayerViewModel(
     private val sessionRepository: SessionRepository,
     private val settingsStore: SettingsStore = NoOpSettingsStore,
     private val danmakuSource: DanmakuSource = NoOpDanmakuSource,
+    initialOptions: PlaybackOptions? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
+    private var pendingOptions = initialOptions
     private var loadJob: Job? = null
     private class RecoveryRequest(var autoPlay: Boolean)
     private var pendingRecovery: RecoveryRequest? = null
     private var switchJob: Job? = null
-    private var displayInfoJob: Job? = null
     // 片尾自动连播决策单飞：同一集重复 EOF 只决定一次
     private var autoNextJob: Job? = null
     private var autoPlaySettingJob: Job? = null
     private var autoPlaySettingVersion = 0L
     // 画面比例偏好写入单飞：快速连续切换只保留最新一次落盘
     private var aspectModeSettingJob: Job? = null
-    // 当前播放会话（供预览缩略图与弹幕重载复用）
-    private var currentPlaybackSession: PlaybackSession? = null
+    private var currentMediaId: String? = null
+    private var accountJob: Job? = null
     private val danmakuController = PlayerDanmakuController(
         scope = viewModelScope,
         settingsStore = settingsStore,
         danmakuSource = danmakuSource,
         uiState = _uiState,
-        currentPlaybackSessionProvider = { currentPlaybackSession },
     )
     // 当前媒体的业务元数据独立于列表入口：只有一集的季没有列表种子，但仍可跨季。
     private var currentEpisode: BaseItem? = null
@@ -134,8 +118,8 @@ class PlayerViewModel(
     // 切集竞态守卫：连续点击多集时，只有最后一次请求的响应允许生效
     private var switchToken = 0L
     private var switchTargetItemId = ""
-    // 同参重复 load 直接忽略：切集后 UI 效果块若因重组重启，不能把播放拉回路由初始集
     private var metadataJob: Job? = null
+    // 同参重组不能把播放拉回路由初始集。
     private var loadedKey: Pair<String, Long?>? = null
     // 记录当前条目最近一次有效播放位置与片源 ID（itemId → ms / mediaSourceId）：
     // 息屏/服务回收/Activity 重建后恢复到原位且保留多版本片源选择，避免回退默认源或从头重播
@@ -143,12 +127,12 @@ class PlayerViewModel(
     private var lastKnownMediaSourceId: Pair<String, String>? = null
 
     suspend fun loadSeekThumbnails(mediaId: String): SeekThumbnails? {
-        val playback = currentPlaybackSession ?: return null
+        if (mediaId != currentMediaId) return null
+        val playback = PlaybackSessionRegistry.get(mediaId) ?: return null
         val session = _uiState.value.session ?: return null
-        if (PlaybackSessionRegistry.get(mediaId) !== playback) return null
         val thumbnails = embyRepository.getSeekThumbnails(session, playback.itemId, playback.mediaSourceId)
         // Controller 与 ViewModel 切集不同步的窗口里，旧片源的返回值不能成为新画面的预览。
-        return thumbnails.takeIf { currentPlaybackSession === playback && _uiState.value.session == session }
+        return thumbnails.takeIf { currentMediaId == mediaId && _uiState.value.session == session }
     }
 
     fun load(itemId: String, resumeTicks: Long?) {
@@ -156,12 +140,12 @@ class PlayerViewModel(
         val key = itemId to resumeTicks
         if (loadedKey == key) return
         loadedKey = key
+        clearMediaBinding()
+        danmakuController.resetForMediaChange()
         cancelPlaybackLoad()
         _uiState.value.mediaLaunch?.let { PlaybackSessionRegistry.remove(it.mediaId) }
         switchJob?.cancel()
         metadataJob?.cancel()
-        displayInfoJob?.cancel()
-        displayInfoJob = null
         autoNextJob?.cancel()
         autoNextJob = null
         // 新一段播放会话不复用上一会话的目录缓存（key 含 userId，账号切换也会 miss）
@@ -186,37 +170,20 @@ class PlayerViewModel(
         )
         loadJob = viewModelScope.launch {
             runCatchingCancellable {
-                val preferredSubtitleLanguage = settingsStore.preferredSubtitleLanguage()
-                val danmakuPreferences = settingsStore.danmakuPreferences()
                 autoPlaySettingJob?.join()
-                val autoPlayNextEnabled = settingsStore.autoPlayNextEnabled()
-                val displayAspectMode = settingsStore.displayAspectMode()
+                val preferences = settingsStore.playbackPreferences()
                 val session = sessionRepository.loadSession()
                     ?: throw IllegalStateException("未登录，请先登录")
                 ensureActive()
-                // 详情页起播前选的源/音轨/字幕：一次性消费
-                val pending = PendingPlaybackOptions.take()
-                val playbackSession = try {
-                    embyRepository.startPlayback(
-                        session, itemId, pending.mediaSourceId, pending.audioIndex, pending.subtitleIndex,
-                    )
-                } catch (e: CancellationException) {
-                    // 用户已离开：恢复的选择会被下一次播放误用
-                    throw e
-                } catch (e: Exception) {
-                    ensureActive()
-                    // 起播失败：把详情页预选放回去，重试才拿得到同一套源/音轨/字幕
-                    PendingPlaybackOptions.set(
-                        mediaSourceId = pending.mediaSourceId,
-                        audioIndex = pending.audioIndex,
-                        subtitleIndex = pending.subtitleIndex,
-                    )
-                    throw e
-                }
+                // 只有成功起播才消耗当前条目的预选，失败重试复用同一份。
+                val options = pendingOptions?.takeIf { it.itemId == itemId }
+                val playbackSession = embyRepository.startPlayback(
+                    session, itemId, options?.mediaSourceId, options?.audioIndex, options?.subtitleIndex,
+                )
                 ensureActive()
-                val playlist = PlaybackPlaylistRegistry.get(itemId)?.takeIf { it.userId == session.userId }
-                val seedResolution = SeedResolution(playlist, playlist?.episodes?.firstOrNull { it.id == itemId })
-                val chapters = emptyList<Chapter>()
+                pendingOptions = null
+                val playlistSeed = PlaybackPlaylistRegistry.get(itemId)?.takeIf { it.userId == session.userId }
+                val matchItem = playlistSeed?.currentEpisode
                 Logger.d(
                     TAG,
                     "PlaybackSession loaded: method=${playbackSession.playMethod}, " +
@@ -224,21 +191,11 @@ class PlayerViewModel(
                         "mediaSourceId=${playbackSession.mediaSourceId}",
                 )
 
-                // 顶栏媒体信息：全部从已有请求结果提取（种子剧集列表或种子解析时已抓取的条目），
-                // 起播关键路径零额外请求；仅当所有来源都缺名称时异步补一次轻量查询
-                val playlistSeed = seedResolution.seed
-                currentEpisode = seedResolution.item?.takeIf { it.type == "Episode" }
-                val (itemName, itemSubtitle) = displayInfoOf(
-                    playlistSeed?.episodes?.firstOrNull { it.id == itemId }
-                        ?: seedResolution.item,
-                )
-
-                val matchItem = playlistSeed?.episodes?.firstOrNull { it.id == itemId } ?: seedResolution.item
+                currentEpisode = matchItem?.takeIf { it.type == "Episode" }
+                val (itemName, itemSubtitle) = displayInfoOf(matchItem)
                 val artworkUrl = artworkUrlOf(session, matchItem)
                 lastKnownMediaSourceId = playbackSession.mediaSourceId?.takeIf { it.isNotBlank() }?.let { itemId to it }
-                currentPlaybackSession = playbackSession
-                danmakuController.setMatchContext(matchItem)
-                val launch = registerMediaLaunch(itemId, playbackSession, resolveResumeStartPositionMs(resumeTicks))
+                val launch = registerMediaLaunch(session, itemId, playbackSession, resolveResumeStartPositionMs(resumeTicks))
                 // isLoading 保持 true：起播缓冲由 Player.Listener 在 READY 时经 updatePlayerLoading 关闭
                 _uiState.update {
                     it.copy(
@@ -247,20 +204,14 @@ class PlayerViewModel(
                         currentItemName = itemName,
                         currentItemSubtitle = itemSubtitle,
                         currentArtworkUrl = artworkUrl,
-                        skipMarkers = resolveSkipMarkers(chapters),
-                        chapters = chapters,
-                        preferredSubtitleLanguage = preferredSubtitleLanguage,
-                        autoPlayNextEnabled = autoPlayNextEnabled,
-                        displayAspectMode = displayAspectMode,
-                        danmakuPreferences = danmakuPreferences,
+                        preferredSubtitleLanguage = preferences.preferredSubtitleLanguage,
+                        autoPlayNextEnabled = preferences.autoPlayNextEnabled,
+                        displayAspectMode = preferences.displayAspectMode,
+                        danmakuPreferences = preferences.danmakuPreferences,
                         mediaLaunch = launch,
                     )
                 }
-                loadPlaybackMetadata(session, itemId, playbackSession, resolveSeed = playlistSeed == null)
-                if (matchItem != null) {
-                    danmakuController.startLoad(itemId, playbackSession, matchItem)
-                    if (itemName.isEmpty()) fillItemDisplayInfoWhenCurrent(session, itemId)
-                }
+                loadPlaybackMetadata(session, playbackSession, matchItem, resolveSeed = playlistSeed == null)
             }.onFailure { e ->
                 if (!isActive) return@onFailure
                 // 不传 Throwable：解码异常的 message 内嵌整段响应体（可能含 api_key），
@@ -279,7 +230,7 @@ class PlayerViewModel(
         cancelPendingAutoNext()
         switchToInternal(target) { state ->
             // 季内切集只把种子的当前项换掉；无种子（电影等）保持无列表
-            state.playlistSeed?.copy(currentItemId = target.id) ?: state.playlistSeed
+            state.playlistSeed?.copy(currentItemId = target.id)
         }
     }
 
@@ -321,7 +272,6 @@ class PlayerViewModel(
             try {
                 val playbackSession = embyRepository.startPlayback(session = session, itemId = target.id)
                 ensureActive()
-                val chapters = emptyList<Chapter>()
                 if (!isCurrentPlaylistSwitch(
                         requestToken = requestToken,
                         activeToken = switchToken,
@@ -333,14 +283,12 @@ class PlayerViewModel(
                 }
 
                 // 请求失败仍播放原媒体；只在新会话提交时取消原媒体的辅助加载。
-                displayInfoJob?.cancel()
-                displayInfoJob = null
                 val nextSeed = seedResolver(_uiState.value)
-                currentEpisode = target.takeIf { it.type == "Episode" }
                 nextSeed?.let(PlaybackPlaylistRegistry::put)
                 // 顶栏名称与切集同步更新：种子里有直接取（零请求）；随机队列等无名称来源
                 // 先切集（名称暂空），状态落地后异步补名——不在切集关键路径上串行等网络
-                val matchedTarget = nextSeed?.episodes?.firstOrNull { it.id == target.id } ?: target
+                val matchedTarget = nextSeed?.currentEpisode ?: target
+                currentEpisode = matchedTarget.takeIf { it.type == "Episode" }
                 val (targetName, targetSubtitle) = displayInfoOf(matchedTarget)
                 val targetArtworkUrl = artworkUrlOf(session, matchedTarget)
                 // 切集落地即换掉重试目标：loadedKey 只在 load() 里写会让 retry() 把用户拉回本次会话的
@@ -349,9 +297,8 @@ class PlayerViewModel(
                 loadedKey = target.id to null
                 lastKnownPosition = null
                 lastKnownMediaSourceId = playbackSession.mediaSourceId?.takeIf { it.isNotBlank() }?.let { target.id to it }
-                currentPlaybackSession = playbackSession
-                danmakuController.setMatchContext(target)
-                val launch = registerMediaLaunch(target.id, playbackSession)
+                danmakuController.resetForMediaChange()
+                val launch = registerMediaLaunch(session, target.id, playbackSession)
                 _uiState.update {
                     it.copy(
                         currentItemId = target.id,
@@ -364,16 +311,13 @@ class PlayerViewModel(
                         currentItemName = targetName,
                         currentItemSubtitle = targetSubtitle,
                         currentArtworkUrl = targetArtworkUrl,
-                        skipMarkers = resolveSkipMarkers(chapters),
-                        chapters = chapters,
+                        danmaku = if (it.danmakuPreferences.enabled) DanmakuUiState.Loading else DanmakuUiState.Disabled,
+                        skipMarkers = SkipMarkers(),
+                        chapters = emptyList(),
                         mediaLaunch = launch,
                     )
                 }
-                if (targetName.isEmpty()) {
-                    fillItemDisplayInfoWhenCurrent(session, target.id)
-                }
-                loadPlaybackMetadata(session, target.id, playbackSession, resolveSeed = false)
-                danmakuController.startLoad(itemId = target.id, playbackSession = playbackSession, item = target)
+                loadPlaybackMetadata(session, playbackSession, matchedTarget, resolveSeed = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -407,39 +351,29 @@ class PlayerViewModel(
         switchTo(nextItem)
     }
 
-    fun hasNextInQueue(): Boolean = neighborItem(_uiState.value, +1) != null
+    fun hasNextInQueue(): Boolean = _uiState.value.neighborIndex(+1) != null
 
     fun playPrevious() {
         val previousItem = neighborItem(_uiState.value, -1) ?: return
         switchTo(previousItem)
     }
 
-    fun hasPreviousInQueue(): Boolean = neighborItem(_uiState.value, -1) != null
+    fun hasPreviousInQueue(): Boolean = _uiState.value.neighborIndex(-1) != null
 
-    /**
-     * 相邻项统一从 currentItemId（正在播的内容）推导，不预推下标：
-     * - 下一/上一重复触发按当前项幂等，不会跳集（旧实现先推下标，在途切集时再点会跳过一集）
-     * - 切集失败时下标不会与实际播放内容失同步（旧实现失败后自动连播会永久指向错误项）
-     * 下标唯一的写点在 switchTo 成功回写处（indexOf 重算）。
-     * 随机队列优先于季集播放列表，与顶栏列表展示的优先级一致。
-     */
-    private fun neighborItem(
-        state: PlayerUiState,
-        offset: Int,
-    ): BaseItem? {
-        state.randomQueueItemIds?.let { queueItemIds ->
-            val index = queueItemIds.indexOf(state.currentItemId)
-            if (index < 0) return null
-            val neighborIndex = index + offset
-            if (neighborIndex !in queueItemIds.indices) return null
-            return BaseItem(id = queueItemIds[neighborIndex], name = "", type = "")
+    private fun PlayerUiState.neighborIndex(offset: Int): Int? {
+        randomQueueItemIds?.let { ids ->
+            if (ids.getOrNull(randomQueueIndex) != currentItemId) return null
+            return (randomQueueIndex + offset).takeIf { it in ids.indices }
         }
-        val seed = state.playlistSeed ?: return null
-        val index = seed.episodes.indexOfFirst { it.id == state.currentItemId }
-        if (index < 0) return null
-        val neighborIndex = index + offset
-        if (neighborIndex !in seed.episodes.indices) return null
-        return seed.episodes[neighborIndex]
+        val seed = playlistSeed ?: return null
+        if (seed.currentIndex < 0 || seed.currentItemId != currentItemId) return null
+        return (seed.currentIndex + offset).takeIf { it in seed.episodes.indices }
+    }
+
+    private fun neighborItem(state: PlayerUiState, offset: Int): BaseItem? {
+        val index = state.neighborIndex(offset) ?: return null
+        val id = state.randomQueueItemIds?.get(index)
+        return if (id != null) BaseItem(id = id, name = "", type = "") else state.playlistSeed?.episodes?.get(index)
     }
 
     // region 片尾自动连播：偏好实时读、季内零请求、季末才补目录
@@ -510,14 +444,14 @@ class PlayerViewModel(
 
         val seed = state.playlistSeed
         // 跨季目标仍可从已缓存目录里取到当前集元数据：季末种子被清空（下一季不足 2 集）时连播不断链
-        val current = seed?.episodes?.firstOrNull { it.id == itemId }
+        val current = seed?.currentEpisode?.takeIf { it.id == itemId }
             ?: currentEpisode?.takeIf { it.id == itemId }
             ?: seriesCatalog?.second?.firstOrNull { it.id == itemId }
             ?: return
         val seriesId = (seed?.seriesId ?: current.seriesId)?.takeIf { it.isNotBlank() } ?: return
 
         // 季内同样经过歧义校验，不能直接复用手动 next 的相邻下标规则。
-        if (neighborItem(state, +1) != null) {
+        if (state.neighborIndex(+1) != null) {
             val target = resolveNextAutoEpisode(current, seed?.episodes, emptyList()) ?: return
             switchToInternal(target.episode, cancelAutoNext = false) { s ->
                 s.playlistSeed?.copy(currentItemId = target.episode.id)
@@ -620,47 +554,6 @@ class PlayerViewModel(
 
     // endregion
 
-    /**
-     * 顶栏展示信息异步补齐：仅在种子/条目来源都缺名称时调用（电影、随机队列条目）。
-     * 完成时若已切到别的条目则丢弃结果；不阻塞起播/切集关键路径。
-     * Fields 必须带季/集号，否则随机队列条目补名后仍然只能显示集名。
-     */
-    private fun fillItemDisplayInfoWhenCurrent(
-        session: EmbySession,
-        itemId: String,
-    ) {
-        displayInfoJob = viewModelScope.launch {
-            val item = try {
-                embyRepository.getUserItem(
-                    session = session,
-                    itemId = itemId,
-                    query = mapOf(
-                        "Fields" to DISPLAY_INFO_FIELDS,
-                    ),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // 展示信息是增强功能：失败退化为空标题，不阻断播放
-                Logger.w(TAG, "Resolve item display info failed: itemId=$itemId, error=${e.javaClass.simpleName}")
-                null
-            }
-            val (name, subtitle) = displayInfoOf(item)
-            val artworkUrl = artworkUrlOf(session, item)
-            _uiState.update {
-                if (isActive && it.currentItemId == itemId) {
-                    it.copy(
-                        currentItemName = name,
-                        currentItemSubtitle = subtitle,
-                        currentArtworkUrl = artworkUrl ?: it.currentArtworkUrl,
-                    )
-                } else {
-                    it
-                }
-            }
-        }
-    }
-
     /** 按当前媒体 ID 在活跃随机队列中定位（队列从任意位置进入/resume 均可恢复）；未命中返回空队列（普通播放）。 */
     private fun resolveRandomQueue(itemId: String): Pair<List<String>?, Int> {
         val seed = RandomPlaybackQueueRegistry.findByItemId(itemId) ?: return null to 0
@@ -720,14 +613,28 @@ class PlayerViewModel(
         loadJob?.cancel()
     }
 
+    private fun clearMediaBinding() {
+        accountJob?.cancel()
+        accountJob = null
+        currentMediaId = null
+    }
+
     private fun registerMediaLaunch(
+        owner: EmbySession,
         itemId: String,
         session: PlaybackSession,
         startPositionMs: Long? = null,
         autoPlay: Boolean = true,
     ): PlayerMediaLaunch {
         val launch = PlayerMediaLaunch(nextLaunchToken.incrementAndGet(), itemId, session, startPositionMs, autoPlay)
-        PlaybackSessionRegistry.put(launch.mediaId, session)
+        accountJob?.cancel()
+        currentMediaId = launch.mediaId
+        val account = PlaybackSessionRegistry.put(launch.mediaId, session, owner)
+        accountJob = viewModelScope.launch {
+            account.dropWhile { it == owner }.collect { renewed ->
+                _uiState.update { it.copy(session = renewed) }
+            }
+        }
         return launch
     }
 
@@ -786,8 +693,7 @@ class PlayerViewModel(
                     return@launch
                 }
                 lastKnownMediaSourceId = playbackSession.mediaSourceId?.takeIf { it.isNotBlank() }?.let { itemId to it }
-                currentPlaybackSession = playbackSession
-                val launch = registerMediaLaunch(itemId, playbackSession, effectiveStartPositionMs, recovery.autoPlay)
+                val launch = registerMediaLaunch(session, itemId, playbackSession, effectiveStartPositionMs, recovery.autoPlay)
                 _uiState.update {
                     it.copy(
                         session = session,
@@ -828,10 +734,24 @@ class PlayerViewModel(
     }
 
     fun onMediaItemTransition(itemId: String) {
-        // 仅在真正切换到新条目时清旧错误；同条目 replaceMediaItem 刷新系统媒体控制元数据不得抹掉轨道错误卡
-        _uiState.update {
-            if (it.isExitingPlayback || it.currentItemId == itemId) it else it.copy(currentItemId = itemId, error = null)
-        }
+        val state = _uiState.value
+        // 同条目刷新系统媒体信息时保留选轨、错误和在途元数据。
+        if (state.isExitingPlayback || state.currentItemId == itemId) return
+        metadataJob?.cancel()
+        danmakuController.resetForMediaChange()
+        clearMediaBinding()
+        _uiState.value = state.copy(
+            currentItemId = itemId,
+            randomQueueIndex = state.randomQueueItemIds?.indexOf(itemId) ?: 0,
+            playlistSeed = state.playlistSeed?.copy(currentItemId = itemId),
+            currentItemName = "",
+            currentItemSubtitle = "",
+            currentArtworkUrl = null,
+            chapters = emptyList(),
+            skipMarkers = SkipMarkers(),
+            danmaku = DanmakuUiState.Disabled,
+            error = null,
+        )
     }
 
     fun consumePlaylistError() {
@@ -850,6 +770,7 @@ class PlayerViewModel(
         val launch = _uiState.value.mediaLaunch?.takeIf { it.token == token } ?: return
         // 不传 Throwable：PlaybackException 的 cause 常带完整播放 URL（含 api_key）
         Logger.e(TAG, "Failed to start media item: itemId=$itemId, error=${error.javaClass.simpleName}${playbackErrorCodeBrief(error)}")
+        clearMediaBinding()
         PlaybackSessionRegistry.remove(launch.mediaId)
         _uiState.update {
             if (it.mediaLaunch?.token == token) {
@@ -938,17 +859,14 @@ class PlayerViewModel(
         cancelPlaybackLoad()
         switchJob?.cancel()
         metadataJob?.cancel()
-        displayInfoJob?.cancel()
-        displayInfoJob = null
         autoNextJob?.cancel()
         autoNextJob = null
         // 弹幕：取消在途请求并释放条目与布局（渲染层在离开播放页时随之销毁）
         danmakuController.clearOnExit()
-        currentPlaybackSession = null
+        clearMediaBinding()
         // 未消费的启动指令：退出后不会再有 setMediaItem，未起播的注册表条目即时回收
         state.mediaLaunch?.let { PlaybackSessionRegistry.remove(it.mediaId) }
-        // 起播失败时归还的详情页预选：退出后不能再留给别的条目直接起播时误用
-        PendingPlaybackOptions.take()
+        pendingOptions = null
     }
 
     /** 兜底：进程内最后一个持有者销毁时，仍未起播的注册表条目不能留下 */
@@ -972,41 +890,61 @@ class PlayerViewModel(
 
     // endregion
 
-    /** 次级目录在起播后补齐；新媒体提交、重试或退出时取消旧任务，已取消任务不得回写。 */
     private fun loadPlaybackMetadata(
-        session: EmbySession, itemId: String, playbackSession: PlaybackSession, resolveSeed: Boolean,
+        session: EmbySession,
+        playbackSession: PlaybackSession,
+        knownItem: BaseItem?,
+        resolveSeed: Boolean,
     ) {
         metadataJob?.cancel()
+        val itemId = playbackSession.itemId
         metadataJob = viewModelScope.launch {
-            coroutineScope {
-                launch {
-                    val chapters = loadItemChapters(embyRepository, session, itemId)
-                    if (isActive && _uiState.value.currentItemId == itemId) {
-                        _uiState.update { it.copy(chapters = chapters, skipMarkers = resolveSkipMarkers(chapters)) }
-                    }
-                }
-                if (resolveSeed) launch {
-                    val resolved = resolveEpisodePlaylistSeed(embyRepository, session, itemId)
-                    if (!isActive || _uiState.value.currentItemId != itemId) return@launch
-                    currentEpisode = resolved.item?.takeIf { it.type == "Episode" }
-                    danmakuController.setMatchContext(resolved.item, clearLoadedCache = false)
-                    // 进程恢复/直达播放重建出的季集种子同步回写注册表，保持后续切集与重连一致
-                    resolved.seed?.let(PlaybackPlaylistRegistry::put)
-                    val resolvedItem = resolved.seed?.episodes?.firstOrNull { it.id == itemId } ?: resolved.item
-                    val (name, subtitle) = displayInfoOf(resolvedItem)
-                    val artworkUrl = artworkUrlOf(session, resolvedItem)
-                    _uiState.update {
-                        it.copy(
-                            playlistSeed = resolved.seed,
-                            currentItemName = name,
-                            currentItemSubtitle = subtitle,
-                            currentArtworkUrl = artworkUrl ?: it.currentArtworkUrl,
-                        )
-                    }
-                    if (name.isEmpty()) fillItemDisplayInfoWhenCurrent(session, itemId)
-                    danmakuController.startLoad(itemId, playbackSession, resolved.item)
+            val needsItem = knownItem?.name.isNullOrBlank()
+            val fetched = if (needsItem) loadPlaybackItem(embyRepository, session, itemId) else null
+            ensureActive()
+            val item = fetched ?: knownItem
+            if (needsItem) {
+                currentEpisode = item?.takeIf { it.type == "Episode" }
+                if (item?.name.isNullOrBlank()) {
+                    launch { loadMissingTitle(session, itemId) }
+                } else {
+                    updateDisplayInfo(session, item)
                 }
             }
+            danmakuController.startLoad(buildDanmakuRequest(item, playbackSession, itemId))
+
+            // 合并请求失败仍可单独读取章节。季集列表慢或失败不影响已取得的元数据。
+            val chapters = fetched?.chapters ?: loadItemChapters(embyRepository, session, itemId)
+            ensureActive()
+            _uiState.update { it.copy(chapters = chapters, skipMarkers = resolveSkipMarkers(chapters)) }
+
+            if (!resolveSeed || item?.type != "Episode") return@launch
+            val seed = loadEpisodePlaylist(embyRepository, session, item) ?: return@launch
+            ensureActive()
+            PlaybackPlaylistRegistry.put(seed)
+            _uiState.update { it.copy(playlistSeed = seed) }
+        }
+    }
+
+    private suspend fun loadMissingTitle(session: EmbySession, itemId: String) {
+        val item = runCatchingCancellable {
+            embyRepository.getUserItem(session, itemId, mapOf("Fields" to DISPLAY_INFO_FIELDS))
+        }.onFailure {
+            Logger.w(TAG, "Display info unavailable: ${it.javaClass.simpleName}")
+        }.getOrNull() ?: return
+        currentCoroutineContext().ensureActive()
+        updateDisplayInfo(session, item)
+    }
+
+    private fun updateDisplayInfo(session: EmbySession, item: BaseItem) {
+        val (name, subtitle) = displayInfoOf(item)
+        val artwork = artworkUrlOf(session, item)
+        _uiState.update {
+            it.copy(
+                currentItemName = name,
+                currentItemSubtitle = subtitle,
+                currentArtworkUrl = artwork ?: it.currentArtworkUrl,
+            )
         }
     }
 

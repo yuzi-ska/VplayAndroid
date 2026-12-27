@@ -1,5 +1,4 @@
 /*
- * 创建时间：2026-10-13 12:00:00。
  * 样式/字号纯行为；几何见 SubtitleCuePlacementTest，系统字体与实际绘制见 Android Test。
  */
 package com.vplay.android.playback

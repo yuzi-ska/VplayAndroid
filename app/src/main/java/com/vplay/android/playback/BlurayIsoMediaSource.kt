@@ -39,7 +39,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.nio.ByteBuffer
 
-/** 创建时间：2026-10-08 14:30:00。发现正片在 Loader 中运行；裁剪、拼接、轨道与硬解仍交给 Media3。 */
+/** 发现正片在 Loader 中运行；裁剪、拼接、轨道与硬解仍交给 Media3。 */
 internal class BlurayIsoMediaSource(
     private val context: Context,
     private val client: OkHttpClient,
@@ -70,7 +70,7 @@ internal class BlurayIsoMediaSource(
     }
     override fun prepareSourceInternal(listener: TransferListener?) {
         super.prepareSourceInternal(listener)
-        val activeDisc = BlurayIsoSession(client, session.streamUrl, session.httpHeaders)
+        val activeDisc = BlurayIsoSession(client, item.mediaId, item.localConfiguration!!.uri.toString())
         disc = activeDisc
         val discovery = object : Loader.Loadable {
             override fun cancelLoad() = activeDisc.close()
@@ -88,7 +88,7 @@ internal class BlurayIsoMediaSource(
                 var titleTimeUs = 0L
                 title.clips.forEachIndexed { index, clip ->
                     val clipStartUs = titleTimeUs
-                    val dataSource = EmbyMediaSourceFactory.createDynamicDataSourceFactory(context, client, { item.mediaId },
+                    val dataSource = EmbyMediaSourceFactory.createDynamicDataSourceFactory(context, client, item.mediaId,
                         clipFactory = { BlurayClipDataSource(activeDisc, index, clip, item.localConfiguration!!.uri) })
                     val factory = DefaultMediaSourceFactory(dataSource,
                         ExtractorsFactory { arrayOf(BlurayClipExtractor(activeDisc, index, clip, clipStartUs,

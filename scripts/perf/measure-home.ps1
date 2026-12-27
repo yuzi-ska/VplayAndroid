@@ -1,4 +1,3 @@
-# Created: 2026-09-18 13:10:00 UTC+8
 # Windows entry point for the home performance baseline. The collection logic lives only in
 # measure-home.sh (adb + on-device dumpsys/top); duplicating it in PowerShell would let the
 # two measurement protocols drift, which is exactly what a baseline must not do.

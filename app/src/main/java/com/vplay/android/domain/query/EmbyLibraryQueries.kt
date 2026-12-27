@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-29 18:10:00
- *
  * 媒体库查询策略：按 collectionType 规范化 Emby/Jellyfin 的 Items / Latest 查询参数。
  *
  * 为什么按 collectionType 分支：
@@ -16,7 +14,7 @@ import com.vplay.android.domain.model.View
 import com.vplay.android.domain.search.LibrarySearchItemType
 import com.vplay.android.domain.search.DEFAULT_LIBRARY_SEARCH_ITEM_TYPES
 import com.vplay.android.domain.search.SEARCH_REMOTE_RESULT_LIMIT
-import com.vplay.android.domain.search.normalizeSearchText
+import com.vplay.android.domain.search.SearchTerm
 
 // 二级界面 getUserItems 公共字段：所有库类型共享
 // ProductionYear 供媒体库海报副标题显示年份
@@ -156,15 +154,15 @@ fun resumeItemsQuery(parentId: String? = null): Map<String, Any?> = buildMap<Str
 
 /**
  * 媒体库搜索查询：SearchTerm 全库递归搜索，参数对齐桌面 buildEmbyLibrarySearchQuery。
- * 搜索词在此归一化，调用方不需要预处理；类型范围映射 IncludeItemTypes。
+ * 与本地打分共用归一化搜索词。
  */
 fun librarySearchQuery(
-    searchTerm: String,
+    searchTerm: SearchTerm,
     itemTypes: List<LibrarySearchItemType> = DEFAULT_LIBRARY_SEARCH_ITEM_TYPES,
     limit: Int = SEARCH_REMOTE_RESULT_LIMIT,
     startIndex: Int = 0,
 ): Map<String, Any?> = mapOf(
-    "SearchTerm" to normalizeSearchText(searchTerm),
+    "SearchTerm" to searchTerm.normalized,
     "Recursive" to true,
     "IncludeItemTypes" to itemTypes.joinToString(",") { it.name },
     "Fields" to SEARCH_FIELDS,
@@ -203,8 +201,8 @@ fun libraryRandomIndexQuery(
  * 随机播放队列的可播单元索引查询：Recursive 拉全库 Movie + Episode。
  *
  * 剧集库的展示单元是 Series，但 Series 不是可播放实体——直接进队会让服务端
- * `Items/{id}/PlaybackInfo` 返回 500（Unable to cast 'Series' to 'IHasMediaSources'，
- * 2026-10-06 实证）。因此队列候选必须与随机排序的展示候选（libraryRandomIndexQuery）
+ * `Items/{id}/PlaybackInfo` 返回 500（Unable to cast 'Series' to 'IHasMediaSources'）。
+ * 因此队列候选必须与随机排序的展示候选（libraryRandomIndexQuery）
  * 分开查询：本查询把剧集库展开为全部单集，电影库自然只回电影。
  * 与随机索引一致：确定性排序保证分页稳定，轻量字段降低传输成本。
  */

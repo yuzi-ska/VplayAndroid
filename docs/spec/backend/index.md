@@ -67,8 +67,8 @@
 ## 搜索规范（2026-07-03 实装）
 
 - 搜索即 `getUserItems` + `SearchTerm`，不新增 API 端点或 Repository 方法。
-- 查询参数唯一入口 `domain/query/EmbyLibraryQueries.librarySearchQuery`；归一化/打分/排序/远程决策唯一入口 `domain/search/LibrarySearch.kt`（语义移植自桌面 `library-search.ts`，权重与排序链保持一致）。UI/ViewModel 不得内联评分或手拼 `SearchTerm`。
-- 远程搜索必须防抖（500ms 尾随）+ 失败 backoff（30s）+ `shouldRequestRemoteSearch` 决策，禁止每击键一请求。
+- `SearchTerm` 保留原始输入，每次输入只归一化一次。长度判断、本地打分和 `librarySearchQuery` 使用同一份标准化文本。打分和排序见 `domain/search/LibrarySearch.kt`。
+- `SearchViewModel` 在进入页面时读取一次会话。输入后等待 500 ms，切换类型或手动重试立即查询。会话未就绪时等待原任务，只有读取完成后才判断是否登录。改词或清空取消上一次查询。失败后暂停自动请求 30 秒，手动重试解除等待。
 - 本地即时层来自内容缓存快照聚合（必须按规范化 `serverUrl + userId` 校验），远程返回后按 itemId 去重、统一重打分、**整表替换**，禁止增量插入导致列表跳动。
 
 ## Repository 与状态
@@ -106,10 +106,11 @@
 
 ## 2026-10-11 审查修复契约
 
-- Emby token/header 只发送给配置地址与已验证映射的可信 origin；外部 STRM 保留自身 RequiredHttpHeaders，剥离 Emby 认证头。OkHttp 网络拦截器逐跳检查 origin，跨源/HTTPS 降级剥离 Emby 认证头及复制的本次 api_key；同源及已验证配置/内网地址对保留认证，外源自身参数保留。带 Emby tag 的请求按其配置身份限定映射，不能借其他配置项扩大信任。带请求体的 Emby 请求不允许跳转到不可信 origin，包括登录密码与写入操作，302/307/308 都要拒绝，避免转发密码或伪造写入确认；登录协议错误显示资源化恢复提示。
+- Emby token/header 只发送给配置地址与已验证映射的可信 origin；外部 STRM 保留自身 RequiredHttpHeaders，剥离 Emby 认证头。OkHttp 网络拦截器逐跳检查 origin，跨源/HTTPS 降级剥离 Emby 认证头及复制的本次 api_key。请求头和原始查询中的凭据分开比对，不能因换令牌遗漏旧值；同源及已验证配置/内网地址对保留认证，外源自身参数保留。带 Emby tag 的请求按其配置身份限定映射，不能借其他配置项扩大信任。带请求体的 Emby 请求不允许跳转到不可信 origin，包括登录密码与写入操作，302/307/308 都要拒绝，避免转发密码或伪造写入确认；登录协议错误显示资源化恢复提示。
 - Emby API 与弹幕一样，取消覆盖等待响应头、读体与解码，Response.use 在回调线程关闭响应，不把裸 Response 交回协程。
 - 人员页并行任务放在 coroutineScope 内，作用域外处理业务失败并传播 CancellationException；重载取消旧任务。
-- 播放 Start 在首次 READY 且实际播放时发送，覆盖晚绑定与暂停后恢复；每会话 Start/Stop 各一次，释放后不得再次启动。Progress/Stop 等待 Start 请求结束，快速退出也不能先上报停止再注册会话。
+- 每轮播放在首次 READY 且实际播放时发送 Start。片尾发送一次 Stop 并停止心跳，保留监听器供原地重播。重播 Start 必须等上一轮 Stop 请求结束。Progress 和 Stop 等待本轮 Start。切换媒体或销毁时解除监听，已结束的轮次不重复上报。
+- `PlaybackBinding` 等待媒体与活动账号，按服务器和用户核对注册项。首次读取尚未完成时等待，确认无会话或账号不符时停止并回收旧媒体。同账号换令牌时，同步更新上报、预览与已有的 Emby 认证头。媒体源固定使用自己的注册键，每次打开视频、外挂字幕或发起 ISO Range 请求时，用同一份快照解析原始地址和请求头。只替换原先属于此账号的查询凭据，保留外链和第三方签名，不重建在途连接。HLS 清单直接引用的外站分片也不得继承 Emby 请求头。
 - 每次起播或通过 PlaybackInfo 重建时分配新的 MediaItem 注册键。同条目、同片源重建时，Service 也释放旧协调器并开始新会话。停止位置与实际播放推进按注册键关联。Service 回收已接管的媒体，UI 回收未提交的起播指令。通过 `replaceMediaItem` 刷新元数据时沿用原键。
 - FavoriteStateChanges 仅在服务器确认收藏写入后递增；收藏页可见时消费版本，刷新在途的版本不得丢弃。无需后台订阅或轮询。
 - 回归入口：EmbyNetworkSafetyTest、PersonViewModelTest、PlaybackCoordinatorTest、StateRecoveryRegressionTest。

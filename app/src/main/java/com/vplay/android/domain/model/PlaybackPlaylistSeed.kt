@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-10 14:00:00
- *
  * 播放列表种子：只保存当前季的剧集元数据，不保存播放源或凭据。
  */
 
@@ -12,7 +10,11 @@ data class PlaybackPlaylistSeed(
     val seasonId: String,
     val episodes: List<BaseItem>,
     val currentItemId: String,
-)
+) {
+    // 集列表按季冻结，切集时 copy 新目标，重组和命令查询共享下标。
+    val currentIndex = episodes.indexOfFirst { it.id == currentItemId }
+    val currentEpisode: BaseItem? get() = episodes.getOrNull(currentIndex)
+}
 
 internal fun createPlaybackPlaylistSeed(
     userId: String,
@@ -28,7 +30,7 @@ internal fun createPlaybackPlaylistSeed(
     if (userId.isBlank() || seriesId.isNullOrBlank() || seasonId.isNullOrBlank()) return null
 
     val normalizedEpisodes = normalizePlaybackPlaylistEpisodes(episodes + currentItem)
-    if (normalizedEpisodes.size < 2 || normalizedEpisodes.none { it.id == currentItem.id }) return null
+    if (normalizedEpisodes.size < 2) return null
 
     return PlaybackPlaylistSeed(
         userId = userId,
@@ -36,7 +38,7 @@ internal fun createPlaybackPlaylistSeed(
         seasonId = seasonId,
         episodes = normalizedEpisodes,
         currentItemId = currentItem.id,
-    )
+    ).takeIf { it.currentIndex >= 0 }
 }
 
 internal fun normalizePlaybackPlaylistEpisodes(

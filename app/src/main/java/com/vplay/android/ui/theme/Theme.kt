@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-24 18:00:00
- *
  * Vplay Compose 主题：使用标准 MaterialTheme 与统一 Typography/ColorScheme。
  *
  * 动态取色策略：

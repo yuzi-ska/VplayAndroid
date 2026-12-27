@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-03 17:00:00
- *
  * 设置页的缓存、媒体库筛选、弹幕地址和版本更新交互。
  */
 
@@ -9,13 +7,13 @@ package com.vplay.android.ui.settings
 import com.vplay.android.data.cache.CacheStats
 import com.vplay.android.data.cache.ImageCacheManager
 import com.vplay.android.data.cache.PersistedLibraryViews
-import com.vplay.android.data.settings.DEFAULT_AUTO_PLAY_NEXT_ENABLED
+import com.vplay.android.data.settings.HomeSourceSelections
+import com.vplay.android.data.settings.PlaybackPreferences
+import com.vplay.android.data.settings.SettingsSnapshot
 import com.vplay.android.data.settings.DEFAULT_DATA_CACHE_LIMIT_BYTES
-import com.vplay.android.data.settings.DEFAULT_DISPLAY_ASPECT_MODE
 import com.vplay.android.data.settings.DEFAULT_IMAGE_CACHE_LIMIT_BYTES
 import com.vplay.android.data.settings.DEFAULT_MONET_COLOR_ENABLED
 import com.vplay.android.data.settings.DanmakuPreferences
-import com.vplay.android.data.settings.DisplayAspectMode
 import com.vplay.android.data.settings.DanmakuService
 import com.vplay.android.data.settings.SettingsStore
 import com.vplay.android.data.settings.NoOpSettingsStore
@@ -178,6 +176,18 @@ class SettingsViewModelTest {
             embyRepository = embyRepository,
             sessionRepository = sessionRepository,
         )
+    }
+
+    @Test
+    fun refresh_doesNotUndoSavedMonetChange() = runTest(testDispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeSettingsStore(readGate = gate)
+        val vm = createViewModel(settingsStore = store)
+        vm.setMonetColorEnabled(false)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(store.monetColorEnabled())
+        assertFalse(vm.uiState.value.monetColorEnabled)
     }
 
     @Test
@@ -492,10 +502,24 @@ class SettingsViewModelTest {
         private var preferredSubtitle: String = "",
         monetColorEnabled: Boolean = DEFAULT_MONET_COLOR_ENABLED,
         private val failMonetColorSave: Boolean = false,
+        private val readGate: CompletableDeferred<Unit>? = null,
         initialSelections: Map<HomeSourceKind, List<String>> = emptyMap(),
     ) : SettingsStore by NoOpSettingsStore {
         private var service = DanmakuService()
         override suspend fun danmakuService() = service
+        override suspend fun settingsSnapshot() = SettingsSnapshot(
+            imageCacheLimitBytes = imageLimit,
+            dataCacheLimitBytes = dataLimit,
+            monetColorEnabled = monetColorState.value,
+            sources = HomeSourceSelections(
+                sourceViewIds(HomeSourceKind.FeaturedCarousel),
+                sourceViewIds(HomeSourceKind.ContinueWatching),
+                sourceViewIds(HomeSourceKind.LatestMedia),
+            ),
+            playback = PlaybackPreferences(preferredSubtitle, danmaku),
+            danmakuService = service,
+        ).also { readGate?.await() }
+
         override suspend fun setDanmakuService(value: DanmakuService) { service = value }
 
         private val monetColorState = MutableStateFlow(monetColorEnabled)
@@ -530,32 +554,18 @@ class SettingsViewModelTest {
         override suspend fun setPreferredSubtitleLanguage(value: String) {
             preferredSubtitle = value
         }
-        override suspend fun featuredSourceViewIds(): List<String> = sourceViewIds(HomeSourceKind.FeaturedCarousel)
         override suspend fun setFeaturedSourceViewIds(viewIds: List<String>) {
             writeSourceViewIds(HomeSourceKind.FeaturedCarousel, viewIds)
         }
-        override suspend fun continueWatchingViewIds(): List<String> = sourceViewIds(HomeSourceKind.ContinueWatching)
         override suspend fun setContinueWatchingViewIds(viewIds: List<String>) {
             writeSourceViewIds(HomeSourceKind.ContinueWatching, viewIds)
         }
-        override suspend fun latestMediaViewIds(): List<String> = sourceViewIds(HomeSourceKind.LatestMedia)
         override suspend fun setLatestMediaViewIds(viewIds: List<String>) {
             writeSourceViewIds(HomeSourceKind.LatestMedia, viewIds)
         }
-        override suspend fun danmakuPreferences(): DanmakuPreferences = danmaku
         override suspend fun setDanmakuPreferences(preferences: DanmakuPreferences) {
             danmaku = preferences
         }
-        // 设置页用不到媒体库排序持久化，空实现
-        override suspend fun librarySortMode(accountKey: String, viewId: String): String? = null
-        override suspend fun setLibrarySortMode(accountKey: String, viewId: String, modeName: String) = Unit
-
-        override suspend fun autoPlayNextEnabled(): Boolean = DEFAULT_AUTO_PLAY_NEXT_ENABLED
-        override suspend fun setAutoPlayNextEnabled(value: Boolean) = Unit
-
-        // 设置页用不到画面比例持久化，空实现
-        override suspend fun displayAspectMode(): DisplayAspectMode = DEFAULT_DISPLAY_ASPECT_MODE
-        override suspend fun setDisplayAspectMode(value: DisplayAspectMode) = Unit
 
         override val monetColorEnabledFlow: Flow<Boolean> = monetColorState
         override suspend fun monetColorEnabled(): Boolean = monetColorState.value

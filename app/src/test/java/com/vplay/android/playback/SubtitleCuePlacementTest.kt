@@ -4,7 +4,7 @@ import androidx.media3.common.text.Cue
 import org.junit.Assert.*
 import org.junit.Test
 
-/** 创建时间：2026-10-13 12:00:00。用已测量的矩形验证紧凑避让，不模拟 Android 字体排版。 */
+/** 用已测量的矩形验证紧凑避让，不模拟 Android 字体排版。 */
 class SubtitleCuePlacementTest {
     private fun cue(text: String = "caption", anchor: Int = Cue.ANCHOR_TYPE_END) =
         Cue.Builder().setText(text).setLine(0.9f, Cue.LINE_TYPE_FRACTION).setLineAnchor(anchor).build()

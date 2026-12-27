@@ -1,9 +1,7 @@
 /*
- * 创建时间：2026-11-26 16:30:00
- *
  * 播放器统一纯 Compose 播控组件：
  * - PlayerPlaybackSnapshot + rememberPlayerPlaybackSnapshot：全屏与悬停态共用的单一播放状态采样器，
- *   事件驱动 + 仅活跃播放/缓冲且前台 STARTED 时 250ms 轮询，暂停/片尾/后台零 IPC 唤醒。
+ *   事件驱动 + 仅活跃播放/缓冲且前台 STARTED 时 250ms 轮询，暂停、片尾和后台停止轮询。
  * - PlayerScrubBar / PlayerTransportRow：全屏与悬停态共用的带缓冲进度条与播控按键行。
  * - PlayerFullscreenControls：常规全屏纯 Compose 播控覆盖层（零淡入淡出动画，保 120Hz 掉帧预算；
  *   取代 Media3 原生 XML PlayerControlView 及其 exo_settings/旋转按钮注入黑盒）。
@@ -73,7 +71,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.vplay.android.R
 import com.vplay.android.ui.components.currentWindowWidthDp
@@ -98,10 +95,18 @@ internal data class PlayerPlaybackSnapshot(
     val playbackState: Int,
     val isPlaying: Boolean,
     val seekable: Boolean,
-)
+    val mediaId: String? = null,
+) {
+    val shouldPoll: Boolean
+        get() = playWhenReady && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
+}
 
-private fun readPlayerPlaybackSnapshot(controller: Player): PlayerPlaybackSnapshot = PlayerPlaybackSnapshot(
-    positionMs = controller.currentPosition.coerceAtLeast(0L),
+private fun readPlayerPlaybackSnapshot(
+    controller: Player,
+    positionMs: Long = controller.currentPosition,
+): PlayerPlaybackSnapshot = PlayerPlaybackSnapshot(
+    mediaId = controller.currentMediaItem?.mediaId,
+    positionMs = positionMs.coerceAtLeast(0L),
     bufferedMs = controller.bufferedPosition.coerceAtLeast(0L),
     durationMs = controller.duration.takeIf { it > 0L } ?: 0L,
     playWhenReady = controller.playWhenReady,
@@ -115,28 +120,34 @@ private fun readPlayerPlaybackSnapshot(controller: Player): PlayerPlaybackSnapsh
 internal fun rememberPlayerPlaybackSnapshot(
     controller: Player,
     isScrubbing: Boolean = false,
+    onPosition: (String, Long, Boolean) -> Unit,
 ): PlayerPlaybackSnapshot {
     val lifecycleOwner = LocalLifecycleOwner.current
     var snapshot by remember(controller) { mutableStateOf(readPlayerPlaybackSnapshot(controller)) }
     val currentIsScrubbing by rememberUpdatedState(isScrubbing)
 
+    val currentOnPosition by rememberUpdatedState(onPosition)
     fun syncSnapshot() {
-        snapshot = readPlayerPlaybackSnapshot(controller)
+        val position = controller.currentPosition
+        val latest = readPlayerPlaybackSnapshot(controller, position)
+        snapshot = latest
+        latest.mediaId?.let { currentOnPosition(it, position, latest.playbackState == Player.STATE_READY) }
     }
 
     DisposableEffect(controller) {
-        syncSnapshot()
         val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) = syncSnapshot()
-            override fun onPlayWhenReadyChanged(play: Boolean, reason: Int) = syncSnapshot()
-            override fun onIsPlayingChanged(isPlaying: Boolean) = syncSnapshot()
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int,
-            ) = syncSnapshot()
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = syncSnapshot()
-            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) = syncSnapshot()
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(
+                        Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                        Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_AVAILABLE_COMMANDS_CHANGED,
+                        Player.EVENT_TIMELINE_CHANGED,
+                    )
+                ) syncSnapshot()
+            }
         }
         controller.addListener(listener)
         onDispose { controller.removeListener(listener) }
@@ -148,16 +159,13 @@ internal fun rememberPlayerPlaybackSnapshot(
         }
     }
 
-    val shouldPollProgress = snapshot.playWhenReady &&
-        (snapshot.playbackState == Player.STATE_READY || snapshot.playbackState == Player.STATE_BUFFERING)
-    LaunchedEffect(controller, lifecycleOwner, shouldPollProgress) {
-        if (!shouldPollProgress) return@LaunchedEffect
+    LaunchedEffect(controller, lifecycleOwner, snapshot.shouldPoll) {
+        if (!snapshot.shouldPoll) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
-                if (!currentIsScrubbing) {
-                    syncSnapshot()
-                }
                 delay(PLAYER_PROGRESS_POLL_MS)
+                // 暂停事件可能先于下一帧重组，唤醒时读最新状态。
+                if (snapshot.shouldPoll && !currentIsScrubbing) syncSnapshot()
             }
         }
     }

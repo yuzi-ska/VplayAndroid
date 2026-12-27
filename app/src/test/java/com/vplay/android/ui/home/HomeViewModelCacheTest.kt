@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-02 17:00:00
- *
  * HomeViewModel 缓存行为测试：验证 stale-while-revalidate 时序——
  * 冷启动先渲染快照（isRefreshing=true）→ 后台拉新 → 整体替换并写回；失败保留快照。
  * 用 CompletableDeferred 门控网络调用，断言真实中间态而非只看最终态。

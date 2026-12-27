@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-09-19 13:05:00
- *
  * 播放器画面宿主：Media3 PlayerView 的 AndroidView 绑定，只承担视频 SurfaceView、比例窗口、
  * 字幕渲染与 PiP 缓冲指示；全屏与悬停播控均已统一为纯 Compose（useController 恒为 false）。
  * 同时承接画面层的单击显隐控条、双击暂停/继续与横向拖动 seek 手势。

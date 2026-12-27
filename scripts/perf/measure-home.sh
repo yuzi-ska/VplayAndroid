@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Created: 2026-09-18 13:10:00 UTC+8
-#
 # Home-screen scroll / memory / CPU baseline, collected with adb + on-device tools only
 # (gfxinfo, meminfo, top, dumpsys). No Gradle test dependency is added and no app source is
 # touched: this script only measures.
@@ -361,7 +359,7 @@ launch=$(sh_ am start -W -n "$PKG/$PKG$ACTIVITY")
 cold_total=$(printf '%s' "$launch" | grep -m1 -oE 'TotalTime: [0-9]+' | cut -d' ' -f2)
 cold_wait=$(printf '%s' "$launch" | grep -m1 -oE 'WaitTime: [0-9]+' | cut -d' ' -f2)
 # 锁屏时 am start 会把 Activity 启动在 keyguard 之后：缺 TotalTime、首轮滑动 0 帧，整份报告作废。
-# ColorOS 的 mDreamingLockscreen 预检检不出这种状态（2026-10-03 两次坏数据），这里用实际返回兜底。
+# ColorOS 的 mDreamingLockscreen 预检检不出这种状态，这里用实际返回兜底。
 [ -n "$cold_total" ] || die "冷启动未返回 TotalTime（设备可能处于锁屏）：解锁并保持亮屏后重跑"
 echo "| 冷启动（force-stop 后） | ${cold_total:-n/a} | ${cold_wait:-n/a} |" >> "$report"
 sleep 8

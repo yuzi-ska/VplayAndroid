@@ -99,46 +99,38 @@ class SettingsViewModel(
             // 本地数据（缓存统计/DataStore）毫秒级返回，先行落屏；
             // 媒体库列表要走网络，放后面单独更新，不许把本地展示阻塞在网络超时上
             runCatchingCancellable {
+                val revision = serviceRevision
+                val colorRevision = monetColorRequestGeneration
                 val imageBytes = imageCacheManager.sizeBytes()
                 val dataStats = contentCache.stats()
-                val imageLimit = settingsStore.imageCacheLimitBytes()
-                val dataLimit = settingsStore.dataCacheLimitBytes()
-                val preferredSubtitle = settingsStore.preferredSubtitleLanguage()
-                val monetColorEnabled = settingsStore.monetColorEnabled()
-                val featuredIds = settingsStore.featuredSourceViewIds()
-                val continueWatchingIds = settingsStore.continueWatchingViewIds()
-                val latestMediaIds = settingsStore.latestMediaViewIds()
-                val danmakuPreferences = settingsStore.danmakuPreferences()
-                val revision = serviceRevision
-                val service = runCatchingCancellable { settingsStore.danmakuService() }.getOrNull()
+                val settings = settingsStore.settingsSnapshot()
                 _uiState.update { state ->
                     state.copy(
                         imageCacheBytes = imageBytes,
                         dataCacheBytes = dataStats.sizeBytes,
-                        imageCacheLimitBytes = imageLimit,
-                        dataCacheLimitBytes = dataLimit,
-                        preferredSubtitleLanguage = preferredSubtitle,
-                        monetColorEnabled = monetColorEnabled,
-                        featuredSourceViewIds = featuredIds,
-                        continueWatchingViewIds = continueWatchingIds,
-                        latestMediaViewIds = latestMediaIds,
-                        danmakuPreferences = danmakuPreferences,
-                        danmakuService = if (revision == serviceRevision && service != null) service else state.danmakuService,
+                        imageCacheLimitBytes = settings.imageCacheLimitBytes,
+                        dataCacheLimitBytes = settings.dataCacheLimitBytes,
+                        preferredSubtitleLanguage = settings.playback.preferredSubtitleLanguage,
+                        monetColorEnabled = if (colorRevision == monetColorRequestGeneration) {
+                            settings.monetColorEnabled
+                        } else state.monetColorEnabled,
+                        featuredSourceViewIds = settings.sources.featuredViewIds,
+                        continueWatchingViewIds = settings.sources.continueWatchingViewIds,
+                        latestMediaViewIds = settings.sources.latestMediaViewIds,
+                        danmakuPreferences = settings.playback.danmakuPreferences,
+                        danmakuService = if (revision == serviceRevision) {
+                            settings.danmakuService ?: state.danmakuService
+                        } else state.danmakuService,
                     )
                 }
             }.onFailure { e ->
-                // 统计失败保留当前显示值；设置页占用数字不值得整屏报错
-                Logger.w(TAG, "Refresh cache stats failed", e)
+                Logger.w(TAG, "Refresh local settings failed", e)
             }
             // null=网络失败：保留上一次成功加载的列表，瞬时抖动不清空精选来源 sheet
             loadLibraryViews()?.let { views ->
                 _uiState.update { it.copy(libraryViews = views) }
             }
         }
-    }
-
-    fun refreshFromBottomTab() {
-        refresh()
     }
 
     fun clearCache() {

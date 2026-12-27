@@ -34,8 +34,8 @@ app/src/main/java/com/vplay/android/
 │   ├── settings/SettingsStore.kt
 │   └── home/HomeBadgeStore.kt   # 接口 + DataStore 实现同文件
 ├── playback/                    # Media3 播放域
-│   ├── PlaybackService.kt       # MediaSessionService 前台服务
-│   ├── PlaybackCoordinator.kt   # 播放上报（Start/Progress/Stop）
+│   ├── PlaybackService.kt       # MediaSessionService 与 PlaybackBinding，按账号绑定上报
+│   ├── PlaybackCoordinator.kt   # 每轮播放的 Start、Progress、Stop 及重播顺序
 │   ├── PlaybackConnection.kt    # MediaController 生命周期 + rememberPlaybackConnection
 │   ├── PlaybackSessionRegistry.kt  # 按本次启动的 mediaId 保存会话与请求头
 │   ├── EmbyMediaSourceFactory.kt   # PlaybackSession → MediaItem / DataSource.Factory

@@ -62,7 +62,7 @@ sequenceDiagram
 
 ## 应用与本地数据
 
-DataStore 保存设备 ID、账号、偏好和首页徽标。应用缓存目录分别存放页面快照、Coil 图片和更新包。播放时按需拉流，`PlaybackSessionRegistry` 在进程内按 `mediaId` 保存会话。详见[存储清单](../spec/backend/database-guidelines.md#何时用什么)。
+DataStore 保存设备 ID、账号、偏好和首页徽标。应用缓存目录分别存放页面快照、Coil 图片和更新包。播放页面和前台服务共用应用进程，通过 Media3 交换指令与事件。`PlaybackSessionRegistry` 按 `mediaId` 保存会话和所属账号。详见[存储清单](../spec/backend/database-guidelines.md#何时用什么)。
 
 ```mermaid
 flowchart LR
@@ -88,11 +88,14 @@ flowchart TD
     accounts -->|读取和切换账号| sessions["SessionDataStore"]
     screens -->|SettingsStore| settings["DataStoreSettingsStore"]
     sessions -->|读写账号| localState[("本地数据")]
-    settings -->|读写设置| localState
+    settings -->|按操作读取偏好快照或保存单项| localState
     sessions -->|保护会话令牌| android["Android Keystore"]
     settings -->|保护弹幕地址和授权| android
 ```
 
+- **设置读取**　设置页、首页和播放器分别读取所需偏好。设置页刷新保留期间用户新选的取色开关和已保存的弹幕服务。
+- **搜索**　`SearchViewModel` 共享一次会话读取，按账号聚合快照。输入框保留原文，本地打分和远程参数共用 `SearchTerm` 的标准化文本。取消查询不会取消会话读取。
+- **详情快照**　先保存基础详情。演员或相似内容变化后从最新页面状态补写，避免重复序列化和覆盖用户操作。
 - **地址映射**　启动、网络变化或会话激活时，`AppContainer` 调度 `ServerAddressResolver` 探测内网地址。`ServerAddressRegistry` 只接受最新一轮探测结果。清除当前会话时取消探测并清空映射。
 - **会话失效**　收到 401 时，`handleAuthExpiry` 比对当前令牌，清除会话时再次核对，避免旧请求让新账号退出。
 
@@ -104,7 +107,7 @@ flowchart TD
     screens -->|查询媒体库| repo["EmbyRepositoryImpl"]
     screen -->|发起播放、观察状态| state["PlayerViewModel"]
     screen -->|MediaController| service["PlaybackService"]
-    state -->|请求播放会话| repo
+    state -->|请求播放会话和条目元数据| repo
     state -->|按条目控制弹幕| danmaku["PlayerDanmakuController"]
     danmaku -->|请求弹幕| source["DanmakuSource"]
     danmaku -->|保存弹幕偏好| settings["SettingsStore"]
@@ -121,7 +124,11 @@ flowchart TD
     ranges -->|预读或等待超时后同步取块| emby
     service -.->|外链条目| external["外链媒体源"]
     service -->|解码与系统媒体控制| android["Android 平台"]
-    service -->|按媒体项绑定上报| progress["PlaybackCoordinator"]
+    service --> binding["PlaybackBinding"]
+    binding -->|更新同账号凭据| registry["PlaybackSessionRegistry"]
+    registry -->|按注册键同步预览凭据| state
+    accounts["SessionRepository"] -->|活动账号| binding
+    binding -->|按媒体和账号绑定| progress["PlaybackCoordinator"]
     progress -->|上报播放状态| repo
     repo -->|发送请求和播放报告| emby
 ```
@@ -134,7 +141,7 @@ Emby 直接提供主片 M2TS 时，`M2tsDataSource` 检测 192 字节包，`M2ts
 
 直出 M2TS 和 ISO 片段共用 `BlurayTsPayloadReaderFactory`，跳转后可从 H.264 非 IDR 的 I 帧恢复。主片流本身不提供 BDMV 目录导航。
 
-`SettingsViewModel` 分开接收 Dandan API 地址和用户令牌。`PlayerDanmakuController` 重新开启弹幕时优先复用本集已匹配的结果。需要加载时，`AppContainer` 装配的 `DanmakuSource` 从 `SettingsStore` 读取配置，再由 `DandanplayDanmakuSource` 发起请求。未配置时提示设置入口，关闭或切集时取消请求。回写前核对条目 ID。
+`SettingsViewModel` 分开接收 Dandan API 地址和用户令牌。`PlayerDanmakuController` 重新开启弹幕时优先复用本集已匹配的结果。需要加载时，`AppContainer` 装配的 `DanmakuSource` 从 `SettingsStore` 读取配置，再由 `DandanplayDanmakuSource` 发起请求。未配置时提示设置入口，关闭或切集时取消请求。切集成功立即清空旧弹幕，新条目信息到达后再匹配。回写前核对条目 ID。
 
 ### 应用更新
 
@@ -192,29 +199,37 @@ flowchart TD
 
 ## 一次播放如何完成
 
-1. **进入播放器**　详情页通过 `PendingPlaybackOptions` 传递媒体源、音轨和字幕选择。首页或列表直接起播时清空上一次预选。
-2. **准备会话**　`PlayerViewModel.load` 消费预选。`EmbyRepositoryImpl.startPlayback` 请求播放信息，允许直放和直接串流，关闭转码。它为流和外挂字幕共用一次内网地址映射，构造 `PlaybackSession`。外链媒体源不附加 Emby 认证头。
-3. **交接媒体**　`registerMediaLaunch` 按本次启动的 `mediaId` 登记会话。`PlayerScreen` 核对指令 token，通过 `EmbyMediaSourceFactory` 构造媒体项，交给 MediaController。章节、标题等信息可以稍后补齐。
+1. **进入播放器**　详情页把媒体源、音轨和字幕选择绑定到目标条目。导航创建播放器时通过 `PendingPlaybackOptions` 取出匹配的预选。
+2. **准备会话**　`PlayerViewModel.load` 获取会话成功后清除预选，失败时保留给当前条目重试。`EmbyRepositoryImpl.startPlayback` 请求播放信息，允许直放和直接串流，关闭转码。它为流和外挂字幕共用一次内网地址映射，构造 `PlaybackSession`。外链媒体源不附加 Emby 认证头。
+3. **交接媒体**　`registerMediaLaunch` 按本次启动的 `mediaId` 登记会话。`PlayerScreen` 中的 `PlaybackMediaEffects` 核对指令 token，通过 `EmbyMediaSourceFactory` 构造媒体项，交给 MediaController。缺少标题时一次请求当前条目及章节，失败时分别补取。先更新本集信息，再加载同季列表。整季加载失败时保留本集信息。
 4. **播放和渲染**　`PlaybackService` 持有 ExoPlayer 和 MediaSession。视频由 PlayerView 显示，Compose 负责全屏和悬停播控。`PlayerScreen` 按播放状态、窗口、手动方向与防误触锁计算方向。`MainActivity` 忽略退出后或与当前片尾状态不符的请求。字幕选轨、读取和 Cue 渲染分别见[字幕规范](../spec/frontend/subtitle-guidelines.md)。
-5. **上报和退出**　`PlaybackCoordinator` 经 Repository 上报开始、进度与停止。切集前记录旧媒体位置。退出时取消待启动指令，释放会话并恢复当前屏幕的方向策略。
+5. **上报和退出**　`PlaybackBinding` 收到媒体和账号后校验归属，同账号刷新凭据不打断上报。每个加载器绑定自己的媒体注册键，重开流、外挂字幕和 ISO 区间请求时同时解析地址和认证头。预览索引和图片跟随当前注册键的凭据更新。账号不符或注销时停播并回收旧媒体。`PlaybackCoordinator` 按播放轮次上报，片尾停止心跳，原地重播时等待前一次停止请求结束再上报开始。切集前记录旧媒体位置。退出时取消待启动指令，释放会话并恢复当前屏幕的方向策略。
 
 ```mermaid
 flowchart TD
+    options["VplayNavHost 按条目取出预选"] --> load
     load["PlayerViewModel.load"] --> start["EmbyRepositoryImpl<br/>startPlayback"]
     profile["AndroidDeviceProfile"] -->|设备能力| start
     start -->|请求 PlaybackInfo| emby["Emby Server"]
     start -->|PlaybackSession| launch["PlayerViewModel<br/>registerMediaLaunch"]
     launch -->|按 mediaId 登记| registry["PlaybackSessionRegistry"]
-    launch -->|发送起播指令| item["PlayerScreen 核对 token<br/>构造媒体项"]
+    launch -->|发送起播指令| item["PlaybackMediaEffects<br/>核对 token 并构造媒体项"]
+    launch -->|异步补齐| metadata["当前条目信息与章节"]
+    metadata -->|更新标题和封面| item
+    metadata -->|需要同季列表时| episodes["加载剧集列表，失败保留当前集"]
     connection["rememberPlaybackConnection"] --> controller["MediaController"]
     item -->|设置媒体并准备播放| controller
-    item -->|播放或片尾、窗口状态与方向控制| direction["MainActivity<br/>播放页方向请求"]
+    screen["PlayerScreen"] -->|播放或片尾、窗口状态与方向控制| direction["MainActivity<br/>播放页方向请求"]
     controller -->|播放指令| service["PlaybackService<br/>MediaSession 与 ExoPlayer"]
     service -->|按 mediaId 读取会话| registry
     controller -->|绑定 PlayerView| surface["PlayerVideoSurface<br/>视频画面与字幕 Cue"]
     controller -->|轨道事件或快照| tracks["PlayerScreen<br/>reportVideoPath"]
     tracks -->|写入或清除轨道错误| state["PlayerViewModel<br/>onVideoPathFailure"]
-    service -->|绑定与释放| progress["PlaybackCoordinator"]
+    controller -->|事件与前台采样| snapshot["进度、跳过标记和恢复位置"]
+    service --> binding["PlaybackBinding"]
+    binding -->|核对账号和媒体| registry
+    registry -->|按注册键更新预览凭据| preview["PlayerViewModel 与拖动预览"]
+    binding -->|绑定与释放| progress["PlaybackCoordinator"]
     progress -->|开始、进度、停止| report["EmbyRepository"]
     report -->|上报| emby
 ```
@@ -249,11 +264,17 @@ flowchart TD
 | --- | --- | --- |
 | 账号、弹幕地址及授权、检查时间 | SessionDataStore、DataStoreSettingsStore | 跨进程启动保留，按各自的[存储规则](../spec/backend/database-guidelines.md)读写 |
 | 更新检查、下载和安装提示 | ReleaseUpdateViewModel | 登录页或主导航页显示。下载任务跟随应用根界面的 ViewModel，关闭弹窗取消未完成下载 |
+| 搜索词、候选和请求 | SearchViewModel | 输入变化取消旧请求，页面销毁时释放会话读取任务 |
+| 详情页预选 | PendingPlaybackOptions、PlayerViewModel | 导航按目标条目一次性交接，获取播放会话成功或退出后清除 |
+| 章节、标题、同季列表 | PlayerViewModel | 切集成功、控制器切换条目或退出时取消旧任务。切集失败和同条目刷新保留原任务 |
 | 播放条目、起播指令、错误 | PlayerViewModel | 随播放页面管理，切集时核对目标条目和请求代次 |
-| 会话登记与回收 | PlaybackSessionRegistry | 每次起播使用独立的 mediaId。未交接的会话由 ViewModel 清理，已接管的会话由 PlaybackService 回收 |
+| 账号与媒体绑定 | PlaybackBinding | 等待首次账号读取。同账号更新凭据，切号和注销释放旧媒体。导航层只停止已捕获的旧注册键 |
+| 上报轮次 | PlaybackCoordinator | 片尾停止当前轮次，重播开启新轮次。换媒体或释放时移除监听器 |
+| 页面进度 | rememberPlayerPlaybackSnapshot | 播控、跳过标记、恢复位置共享进度。暂停、片尾和后台停止轮询，服务端心跳独立 |
+| 会话登记与回收 | PlaybackSessionRegistry | 每次起播使用独立的 mediaId，同账号换令牌时同步通知当前 ViewModel。未交接的会话由 ViewModel 清理，已接管的会话由 PlaybackService 回收 |
 | ISO 块缓存和预读 | BlurayIsoSession | 每次准备媒体源时创建。最后一个片段关闭时回收当前响应和预读，释放媒体源时取消在途请求 |
 | 直出 M2TS 的 PCR 索引 | M2tsFraming | 先扫尾时暂存原始时钟，读到片头原点后并入索引。同一媒体源的跳转和重试共用，最多 8192 个点。切源时重建，不写入磁盘 |
-| 本集弹幕与请求 | PlayerDanmakuController | 关闭时取消请求，重新开启可复用本集结果。切集时忽略旧结果，退出时清理 |
+| 本集弹幕与请求 | PlayerDanmakuController | 关闭时取消请求，重新开启可复用本集结果。切集时立即清空旧弹幕并取消请求，退出时清理 |
 | 播控可见性、防误触和播放方向 | PlayerScreen | 手机默认跟随传感器，手动切换后仅在前台等待设备转到目标方向。全屏锁定当前方向，系统分屏只锁触控。解锁、切换内外屏、进入系统管理的窗口或片尾时清除手动选择。片尾按当前显示区更新方向，重播恢复播放策略 |
 | 实际播放、系统媒体控制 | PlaybackService | 跟随 MediaSessionService，按媒体项和账号绑定进度上报 |
 

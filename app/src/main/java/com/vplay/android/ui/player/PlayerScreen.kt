@@ -1,31 +1,3 @@
-/*
- * 创建时间：2026-06-24 12:00:00
- *
- * 播放器屏幕：MediaController 事件 → 界面状态的编排层。
- *
- * 关键实现：
- * - 使用 media3-ui PlayerView + MediaController
- * - 播放列表 / 音轨 / 字幕均为独立顶栏入口，统一深色 BottomSheet 列表样式
- * - 字幕关闭：setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
- * - PiP：监听 videoSize 通知 MainActivity
- *
- * 同级文件按职责分工，本文件只保留状态机与副作用编排：
- * - PlayerVideoSurface：PlayerView 的 AndroidView 绑定、字幕样式、旋转/⚙ 按钮、手势 seek
- * - PlayerScreenChrome：加载/错误/行内提示/跳过按钮等覆盖控件
- * - PlayerOptionSheets：面板分发与样式
- * - PlayerTrackOptions：Tracks → 音轨/字幕选项的翻译与选择
- * - PlayerTopBar / PlayerQueueCommands / PlayerViewModel
- *
- * 边界纪律：
- * - UI 不直接构造 ExoPlayer，只使用 MediaController
- * - 状态只有一个来源：MediaController
- * - PlaybackSessionRegistry 用于传递会话到 Service
- * - 播放失败只有一个来源：uiState.error（类别 + 详情），错误以覆盖卡片叠在画面上，
- *   不整屏替换 PlayerVideoSurface——画面、字幕与控制栏都要留着
- * - playerViewRef / controlsVisible 以 MutableState 传给 PlayerVideoSurface：原生监听器只捕获创建期
- *   的 lambda，必须经状态对象写回，本层的顶栏与字幕效应才能观察到变化
- */
-
 package com.vplay.android.ui.player
 
 import com.vplay.android.R
@@ -74,7 +46,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
-import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.HttpDataSource
 import com.vplay.android.BuildConfig
 import com.vplay.android.MainActivity
@@ -97,7 +68,7 @@ import com.vplay.android.ui.components.currentWindowWidthDp
 import com.vplay.android.ui.player.danmaku.DanmakuOverlay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.first
 
 private const val TAG = "PlayerScreen"
 
@@ -187,7 +158,6 @@ fun PlayerScreen(
     var isScreenLocked by remember(allowNaturalOrientation, windowManaged) { mutableStateOf(false) }
     var controlsInteractionTick by remember { mutableIntStateOf(0) }
     val onControlsInteraction: () -> Unit = { controlsInteractionTick += 1 }
-    var activeSkipAction by remember { mutableStateOf<SkipAction?>(null) }
     var skipDismissedIntro by remember { mutableStateOf(false) }
     var skipDismissedCredits by remember { mutableStateOf(false) }
     var preferredSubtitleApplied by remember { mutableStateOf(false) }
@@ -195,7 +165,13 @@ fun PlayerScreen(
     val controlsVisible = remember { mutableStateOf(false) }
     val playerViewRef = remember { mutableStateOf<androidx.media3.ui.PlayerView?>(null) }
     val playbackSnapshot = controller?.let {
-        rememberPlayerPlaybackSnapshot(controller = it, isScrubbing = barScrubPreview != null)
+        rememberPlayerPlaybackSnapshot(it, isScrubbing = barScrubPreview != null) { mediaId, position, ready ->
+            val activeId = viewModel.uiState.value.currentItemId
+            currentPositionForItem(
+                EmbyMediaSourceFactory.itemIdOfMediaId(mediaId), position, activeId,
+                isPositionConfirmed = position == 0L && ready && PlaybackSessionRegistry.contains(mediaId),
+            )?.let { valid -> viewModel.rememberPlaybackPosition(activeId, valid) }
+        }
     }
     val ended = playbackSnapshot?.playbackState == Player.STATE_ENDED
     val requestedOrientation = resolvePlayerRequestedOrientation(
@@ -405,9 +381,6 @@ fun PlayerScreen(
                 nativeChapterTimesMs = metadata.extras?.getLongArray(BlurayIsoSession.CHAPTER_TIMES)?.toList().orEmpty()
             }
 
-            override fun onCues(cueGroup: CueGroup) {
-            }
-
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 mediaItem?.let {
                     val nextItemId = EmbyMediaSourceFactory.itemIdOfMediaId(it.mediaId)
@@ -498,10 +471,11 @@ fun PlayerScreen(
         player.addListener(playerListener)
         // 首页直达播放时，Service 可能早于 Compose 完成 prepare；此时不会再补发一次
         // onTracksChanged，必须先读取控制器当前快照，否则字幕入口会一直按“无轨道”处理。
-        currentTracks = player.currentTracks
+        val tracks = player.currentTracks
+        currentTracks = tracks
         nativeChapterTimesMs = player.mediaMetadata.extras?.getLongArray(BlurayIsoSession.CHAPTER_TIMES)?.toList().orEmpty()
-        if (player.currentTracks.groups.isNotEmpty()) {
-            reportVideoPath(player.currentTracks, "snapshot")
+        if (tracks.groups.isNotEmpty()) {
+            reportVideoPath(tracks, "snapshot")
         }
 
         onDispose {
@@ -553,7 +527,7 @@ fun PlayerScreen(
         onDispose {
             if (rebindSubtitleNormalizer.value === attach) rebindSubtitleNormalizer.value = null
             player.removeListener(subtitleNormalizer)
-            subtitleLayoutListener?.let { subtitleView?.removeOnLayoutChangeListener(it) }
+            subtitleLayoutListener?.let { subtitleView.removeOnLayoutChangeListener(it) }
         }
     }
 
@@ -592,7 +566,7 @@ fun PlayerScreen(
                     }
                     if (!isInPipUpdated) {
                         postResumeRecovery = state.currentItemId.takeIf { it.isNotEmpty() }?.let { it to null }
-                        if (player?.isPlaying == true) {
+                        if (player != null && shouldPauseOnBackground(player)) {
                             player.pause()
                             pausedByLifecycle = true
                         }
@@ -631,99 +605,21 @@ fun PlayerScreen(
         preferredSubtitleApplied = false
         skipDismissedIntro = false
         skipDismissedCredits = false
-        activeSkipAction = null
         val launchItemId = savedPlaybackItemId
         val effectiveResumeTicks = if (launchItemId == itemId) resumeTicks else null
         viewModel.load(launchItemId, effectiveResumeTicks)
     }
 
-    // 消费 VM 下发的媒体启动指令：controller 就绪后 setMediaItem/prepare/play
-    val pendingLaunchToken = uiState.mediaLaunch?.token
-    LaunchedEffect(pendingLaunchToken, controller) {
-        val player = controller ?: return@LaunchedEffect
-        val launchState = viewModel.uiState.value
-        if (launchState.isExitingPlayback) return@LaunchedEffect
-        val launch = launchState.mediaLaunch?.takeIf { it.token == pendingLaunchToken } ?: return@LaunchedEffect
-        try {
-            // 切集重播新媒体前，重置该集的跳过按钮关闭记忆与生命周期暂停残留标记
-            pausedByLifecycle = false
-            skipDismissedIntro = false
-            skipDismissedCredits = false
-            preferredSubtitleApplied = false
-            // 清掉上一集的轨道快照，避免新媒体的首选字幕 effect 把旧 groupIndex 当成当前轨道。
-            currentTracks = null
-            nativeChapterTimesMs = emptyList()
-            // 连播/切集新一集：片尾置真的 controlsVisible 必须复位，否则新一集开来顶栏常驻；
-            // 息屏暂停自动恢复（autoPlay=false）保持控条可见，方便用户亮屏直接点播放。
-            controlsVisible.value = !launch.autoPlay && !isTabletopMode && !isInPictureInPictureMode
-
-            val mediaItem = EmbyMediaSourceFactory.createMediaItem(
-                session = launch.playbackSession,
-                title = launchState.currentItemName,
-                subtitle = launchState.currentItemSubtitle,
-                artworkUrl = launchState.currentArtworkUrl,
-                mediaId = launch.mediaId,
-            )
-            // 换媒体前记录旧媒体位置，PlaybackService 释放旧 coordinator 时用它发送 Stop
-            recordCurrentPlaybackPosition(player)
-            if (launch.startPositionMs != null) {
-                Logger.d(TAG, "Resume playback at ${launch.startPositionMs} ms")
-                player.setMediaItem(mediaItem, launch.startPositionMs)
-            } else {
-                player.setMediaItem(mediaItem)
-            }
-            player.playWhenReady = launch.autoPlay
-            player.prepare()
-            if (launch.autoPlay) {
-                player.play()
-            }
-            viewModel.consumeMediaLaunch(launch.token)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Media3/controller 错误必须回写可重试状态，不能让 effect 失败后永久卡在 loading。
-            viewModel.onMediaLaunchError(launch.token, launch.itemId, e)
-        }
-    }
-
-    // 直达播放/随机队列的片名、剧集副标题与封面在起播后异步补齐：
-    // 同步回写到当前 MediaItem 的 MediaMetadata，确保 Android 高版本系统媒体控制卡片实时展示内容与封面。
-    LaunchedEffect(
-        controller,
-        uiState.currentItemId,
-        uiState.currentItemName,
-        uiState.currentItemSubtitle,
-        uiState.currentArtworkUrl,
-    ) {
-        val player = controller ?: return@LaunchedEffect
-        if (uiState.currentItemName.isBlank() && uiState.currentItemSubtitle.isBlank() && uiState.currentArtworkUrl.isNullOrBlank()) {
-            return@LaunchedEffect
-        }
-        val current = player.currentMediaItem ?: return@LaunchedEffect
-        val currentIndex = player.currentMediaItemIndex
-        if (currentIndex < 0) return@LaunchedEffect
-        if (viewModel.uiState.value.isExitingPlayback ||
-            EmbyMediaSourceFactory.itemIdOfMediaId(current.mediaId) != uiState.currentItemId
-        ) return@LaunchedEffect
-        val desired = EmbyMediaSourceFactory.buildPlaybackMediaMetadata(
-            title = uiState.currentItemName,
-            subtitle = uiState.currentItemSubtitle,
-            artworkUrl = uiState.currentArtworkUrl,
-            existingExtras = current.mediaMetadata.extras,
-        )
-        val existing = current.mediaMetadata
-        if (
-            existing.title == desired.title &&
-            existing.artist == desired.artist &&
-            existing.subtitle == desired.subtitle &&
-            existing.artworkUri == desired.artworkUri
-        ) {
-            return@LaunchedEffect
-        }
-        player.replaceMediaItem(
-            currentIndex,
-            current.buildUpon().setMediaMetadata(desired).build(),
-        )
+    PlaybackMediaEffects(controller, viewModel, uiState) { autoPlay ->
+        pausedByLifecycle = false
+        skipDismissedIntro = false
+        skipDismissedCredits = false
+        preferredSubtitleApplied = false
+        // 清掉上一集的轨道快照，避免新媒体的首选字幕 effect 把旧 groupIndex 当成当前轨道。
+        currentTracks = null
+        nativeChapterTimesMs = emptyList()
+        // 息屏暂停后恢复时保留播控，自动连播时收起。
+        controlsVisible.value = !autoPlay && !isTabletopMode && !isInPictureInPictureMode
     }
 
     // 外挂轨可能晚于内封轨到达，等到本次预选的轨道再消费。
@@ -783,6 +679,7 @@ fun PlayerScreen(
         uiState.isExitingPlayback,
     ) {
         if (viewModel.uiState.value.isExitingPlayback) return@LaunchedEffect
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@LaunchedEffect
         val player = controller ?: return@LaunchedEffect
         val mediaId = player.currentMediaItem?.mediaId
         val controllerItemId = mediaId?.let(EmbyMediaSourceFactory::itemIdOfMediaId)
@@ -826,9 +723,6 @@ fun PlayerScreen(
                 )
                 player.playWhenReady = shouldAutoPlay
                 player.prepare()
-                if (shouldAutoPlay) {
-                    player.play()
-                }
             }
             PlaybackAutoRecoveryAction.RELOAD_MEDIA_PAUSED -> {
                 val shouldAutoPlay = shouldAutoPlayOnIdleRecovery(
@@ -847,24 +741,15 @@ fun PlayerScreen(
         }
     }
 
-    // 轮询播放位置，驱动跳过片头/片尾按钮并持续记录最近位置（防服务意外被杀后恢复归零）
     val skipMarkers = uiState.skipMarkers
-    LaunchedEffect(controller, skipMarkers, skipDismissedIntro, skipDismissedCredits) {
-        val player = controller ?: return@LaunchedEffect
-        while (isActive) {
-            val position = player.currentPosition
-            val activeId = viewModel.uiState.value.currentItemId
-            currentPositionForItem(player, activeId)?.let { validPos ->
-                viewModel.rememberPlaybackPosition(activeId, validPos)
-            }
-            val duration = player.duration.takeIf { it > 0L } ?: 0L
-            val action = resolveActiveSkipAction(position, duration, skipMarkers)
-            activeSkipAction = when (action) {
-                SkipAction.INTRO -> if (skipDismissedIntro) null else action
-                SkipAction.CREDITS -> if (skipDismissedCredits) null else action
-                null -> null
-            }
-            delay(500L)
+    val currentSnapshot = playbackSnapshot?.takeIf { sample ->
+        sample.mediaId?.let(EmbyMediaSourceFactory::itemIdOfMediaId) == uiState.currentItemId
+    }
+    val activeSkipAction = currentSnapshot?.let { sample ->
+        when (resolveActiveSkipAction(sample.positionMs, sample.durationMs, skipMarkers)) {
+            SkipAction.INTRO -> if (skipDismissedIntro) null else SkipAction.INTRO
+            SkipAction.CREDITS -> if (skipDismissedCredits) null else SkipAction.CREDITS
+            null -> null
         }
     }
 
@@ -1215,6 +1100,94 @@ fun PlayerScreen(
     }
 }
 
+@Composable
+private fun PlaybackMediaEffects(
+    controller: Player?,
+    viewModel: PlayerViewModel,
+    uiState: PlayerUiState,
+    onNewMedia: (autoPlay: Boolean) -> Unit,
+) {
+    // 消费 VM 下发的媒体启动指令：controller 就绪后 setMediaItem/prepare/play
+    val pendingLaunchToken = uiState.mediaLaunch?.token
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(pendingLaunchToken, controller, lifecycle) {
+        val player = controller ?: return@LaunchedEffect
+        if (pendingLaunchToken == null) return@LaunchedEffect
+        // 网络起播或切集可能在退后台后才返回，回到可见页面再消费指令。
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+        val launchState = viewModel.uiState.value
+        if (launchState.isExitingPlayback) return@LaunchedEffect
+        val launch = launchState.mediaLaunch?.takeIf { it.token == pendingLaunchToken } ?: return@LaunchedEffect
+        try {
+            onNewMedia(launch.autoPlay)
+
+            val mediaItem = EmbyMediaSourceFactory.createMediaItem(
+                session = launch.playbackSession,
+                title = launchState.currentItemName,
+                subtitle = launchState.currentItemSubtitle,
+                artworkUrl = launchState.currentArtworkUrl,
+                mediaId = launch.mediaId,
+            )
+            // 换媒体前记录旧媒体位置，PlaybackService 释放旧 coordinator 时用它发送 Stop
+            recordCurrentPlaybackPosition(player)
+            if (launch.startPositionMs != null) {
+                Logger.d(TAG, "Resume playback at ${launch.startPositionMs} ms")
+                player.setMediaItem(mediaItem, launch.startPositionMs)
+            } else {
+                player.setMediaItem(mediaItem)
+            }
+            player.playWhenReady = launch.autoPlay
+            player.prepare()
+            viewModel.consumeMediaLaunch(launch.token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Media3/controller 错误必须回写可重试状态，不能让 effect 失败后永久卡在 loading。
+            viewModel.onMediaLaunchError(launch.token, launch.itemId, e)
+        }
+    }
+
+    // 直达播放/随机队列的片名、剧集副标题与封面在起播后异步补齐：
+    // 同步回写到当前 MediaItem 的 MediaMetadata，确保 Android 高版本系统媒体控制卡片实时展示内容与封面。
+    LaunchedEffect(
+        controller,
+        uiState.currentItemId,
+        uiState.currentItemName,
+        uiState.currentItemSubtitle,
+        uiState.currentArtworkUrl,
+    ) {
+        val player = controller ?: return@LaunchedEffect
+        if (uiState.currentItemName.isBlank() && uiState.currentItemSubtitle.isBlank() && uiState.currentArtworkUrl.isNullOrBlank()) {
+            return@LaunchedEffect
+        }
+        val current = player.currentMediaItem ?: return@LaunchedEffect
+        val currentIndex = player.currentMediaItemIndex
+        if (currentIndex < 0) return@LaunchedEffect
+        if (viewModel.uiState.value.isExitingPlayback ||
+            EmbyMediaSourceFactory.itemIdOfMediaId(current.mediaId) != uiState.currentItemId
+        ) return@LaunchedEffect
+        val desired = EmbyMediaSourceFactory.buildPlaybackMediaMetadata(
+            title = uiState.currentItemName,
+            subtitle = uiState.currentItemSubtitle,
+            artworkUrl = uiState.currentArtworkUrl,
+            existingExtras = current.mediaMetadata.extras,
+        )
+        val existing = current.mediaMetadata
+        if (
+            existing.title == desired.title &&
+            existing.artist == desired.artist &&
+            existing.subtitle == desired.subtitle &&
+            existing.artworkUri == desired.artworkUri
+        ) {
+            return@LaunchedEffect
+        }
+        player.replaceMediaItem(
+            currentIndex,
+            current.buildUpon().setMediaMetadata(desired).build(),
+        )
+    }
+}
+
 /**
  * Media3 异常 → 失败类别。用户只看到类别对应的那一句人话，错误码与异常类名留在 detail 与日志里；
  * 不取 [Throwable.getMessage]——播放异常的 message 常带完整播放 URL（含 api_key）。
@@ -1260,6 +1233,12 @@ internal fun playerPlaybackErrorOf(
             "cause=${error.cause?.javaClass?.simpleName ?: "-"}",
     )
 }
+
+internal fun shouldPauseOnBackground(player: Player): Boolean =
+    player.playWhenReady && when (player.playbackState) {
+        Player.STATE_READY, Player.STATE_BUFFERING -> true
+        else -> false
+    }
 
 internal fun stopPlaybackForExit(player: Player?) {
     player ?: return

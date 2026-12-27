@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-21 12:00:00
- *
  * Emby Ticks 转换工具：Emby 使用 .NET 的 100-nanosecond ticks（1 tick = 0.0001 ms）。
  *
  * Ticks 定义：1 秒 = 10,000,000 ticks；1 毫秒 = 10,000 ticks。

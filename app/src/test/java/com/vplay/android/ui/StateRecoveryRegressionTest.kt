@@ -57,17 +57,25 @@ class StateRecoveryRegressionTest {
     }
 
     @Test fun playbackLaunch_doesNotWaitForChaptersOrCatalog_andSwitchCancelsOldMetadata() = runTest(dispatcher) {
-        val chapterGate = CompletableDeferred<Unit>()
-        val catalogGate = CompletableDeferred<Unit>()
-        var oldChapterCancelled = false
+        val metadataGate = CompletableDeferred<Unit>()
+        var oldMetadataCancelled = false
+        val chapterRequests = mutableListOf<String>()
         val vm = own(PlayerViewModel(object : FakeEmbyRepository() {
             override suspend fun startPlayback(session: EmbySession, itemId: String, mediaSourceId: String?, audioIndex: Int?, subtitleIndex: Int?) = playback(itemId)
             override suspend fun getItemChapters(session: EmbySession, itemId: String): List<Chapter> {
-                if (itemId == "A") try { chapterGate.await() } finally { oldChapterCancelled = true }
+                chapterRequests.add(itemId)
                 return emptyList()
             }
             override suspend fun getUserItem(session: EmbySession, itemId: String, query: Map<String, Any?>): BaseItem {
-                if (itemId == "A") catalogGate.await()
+                if (itemId == "A") {
+                    assertTrue("Chapters" in query["Fields"].toString().split(','))
+                    try {
+                        metadataGate.await()
+                    } catch (e: CancellationException) {
+                        oldMetadataCancelled = true
+                        throw e
+                    }
+                }
                 return movie(itemId)
             }
         }, FakeSessionRepository(account)))
@@ -79,9 +87,9 @@ class StateRecoveryRegressionTest {
         vm.switchTo(movie("B"))
         runCurrent()
         assertEquals("B", vm.uiState.value.mediaLaunch!!.itemId)
-        assertTrue(oldChapterCancelled)
-        chapterGate.complete(Unit)
-        catalogGate.complete(Unit)
+        assertTrue(oldMetadataCancelled)
+        assertEquals(listOf("B"), chapterRequests)
+        metadataGate.complete(Unit)
         runCurrent()
         assertEquals("B", vm.uiState.value.currentItemId)
     }

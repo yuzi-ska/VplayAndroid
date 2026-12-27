@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-11-26 17:15:00
- *
  * 会话 Token 落盘加解密：使用 Android Keystore AES-256-GCM 保护本地持久化的 accessToken，
  * 降低 Root / 物理镜像提取场景下明文凭据直接暴露风险。
  *

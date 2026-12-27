@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-09-18 23:55:00
- *
  * 视频未生效时的诊断行与杜比视界阻断判定：release 包里 Logger.d 被 BuildConfig.DEBUG 关掉，而「视频轨没被选中」
  * 这类失败不会抛 PlaybackException，用户只看到有声无画，adb 侧也没有任何线索。
  *

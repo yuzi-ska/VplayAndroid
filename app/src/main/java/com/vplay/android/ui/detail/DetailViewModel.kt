@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-27 14:00:00
- *
  * 媒体详情 ViewModel：管理详情页加载状态和收藏/已播切换。
  *
  * 状态机设计：
@@ -8,7 +6,7 @@
  * - Success：加载成功，持有 item、people、similar、seasons（isRefreshing=true 表示正在后台拉新）
  * - Error：加载失败，持有错误消息
  *
- * 缓存策略（2026-07-02 接入）：
+ * 缓存策略：
  * - 进入详情先渲染该 item 的快照（isRefreshing=true），后台全量拉新后一次性替换并写回
  * - 拉新失败保留快照内容；无快照才进 Error
  * - 收藏/已播切换成功、切季加载成功后同步更新快照，冷启动不显示过期状态
@@ -310,11 +308,10 @@ class DetailViewModel(
                         currentCoroutineContext().ensureActive()
                         if (lastItemId != itemId) return@launch
                     }
-                    // 播放入口以补完集列表后的最终状态为准，只拉一次轨信息
-                    ensurePlaybackStreams(
-                        (_uiState.value as? DetailUiState.Success)?.takeIf { it.item.id == itemId }?.playbackTarget?.id,
-                    )
-                    persistCurrentSnapshot(itemId)
+                    val initial = _uiState.value as? DetailUiState.Success ?: return@launch
+                    if (initial.item.id != itemId) return@launch
+                    ensurePlaybackStreams(initial.playbackTarget?.id)
+                    persistSnapshot(itemId, initial)
                     val people = loadPeople(session, item)
                     currentCoroutineContext().ensureActive()
                     _uiState.update { state ->
@@ -325,7 +322,9 @@ class DetailViewModel(
                     _uiState.update { state ->
                         if (state is DetailUiState.Success && state.item.id == itemId) state.copy(similar = similar) else state
                     }
-                    persistCurrentSnapshot(itemId)
+                    if (people != initial.people || similar != initial.similar) {
+                        persistCurrentSnapshot(itemId)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

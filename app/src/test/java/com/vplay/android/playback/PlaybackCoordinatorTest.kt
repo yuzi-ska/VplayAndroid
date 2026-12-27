@@ -93,6 +93,49 @@ class PlaybackCoordinatorTest {
         assertEquals(1, stops)
     }
 
+    @Test
+    fun replay_waitsForPreviousStop_thenReportsNewCycleUntilRelease() = runTest {
+        val events = mutableListOf<String>()
+        val firstStop = CompletableDeferred<Unit>()
+        var position = 12_000L
+        val player = reportingPlayer({ true }, { position })
+        val repository = object : FakeEmbyRepository() {
+            override suspend fun reportPlaybackStarted(session: EmbySession, report: PlaybackReport) {
+                events += "start"
+            }
+            override suspend fun reportPlaybackStopped(session: EmbySession, report: PlaybackReport) {
+                firstStop.await()
+                events += "stop"
+            }
+            override suspend fun reportPlaybackProgress(session: EmbySession, report: PlaybackReport) {
+                events += "progress"
+            }
+        }
+        val coordinator = PlaybackCoordinator(
+            player, PlaybackSession("film", playMethod = PlayMethod.DirectPlay, streamUrl = "https://example.com/film"),
+            repository, this, EmbySession("https://example.com", "test-token", "user"),
+        )
+        coordinator.start()
+        coordinator.onPlaybackStateChanged(Player.STATE_ENDED)
+        coordinator.onPlaybackStateChanged(Player.STATE_ENDED)
+        position = 0L
+        coordinator.onPlaybackStateChanged(Player.STATE_READY)
+        coordinator.onIsPlayingChanged(true)
+        runCurrent()
+        assertEquals(listOf("start"), events)
+        firstStop.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("start", "stop", "start"), events)
+        position = 3_000L
+        shadowOf(Looper.getMainLooper()).idleFor(3L, TimeUnit.SECONDS)
+        runCurrent()
+        coordinator.release()
+        coordinator.onPlaybackStateChanged(Player.STATE_READY)
+        coordinator.start()
+        advanceUntilIdle()
+        assertEquals(listOf("start", "stop", "start", "progress", "stop"), events)
+    }
+
     private fun reportingPlayer(isPlaying: () -> Boolean, positionMs: () -> Long): Player =
         Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
             when (method.name) {

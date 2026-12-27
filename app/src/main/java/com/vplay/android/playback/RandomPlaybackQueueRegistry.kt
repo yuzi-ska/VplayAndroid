@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-08-12 16:30:00
- *
  * 随机播放队列进程内注册表：导航路由只传首个媒体 ID，完整队列留在当前进程
  * （与 PlaybackPlaylistRegistry 同模式）。登出/退出播放页时随 PlaybackPlaylistRegistry 一并清理。
  */

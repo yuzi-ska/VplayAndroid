@@ -18,10 +18,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** 创建时间：2026-10-08 14:30:00。单个媒体源拥有镜像缓存和 native 上下文，数据源只借用文件句柄。 */
+/** 单个媒体源拥有镜像缓存和 native 上下文，数据源只借用文件句柄。 */
 @Keep
-internal class BlurayIsoSession(client: OkHttpClient, url: String, headers: Map<String, String>) {
-    private val ranges = BlurayRangeReader(client, url, headers)
+internal class BlurayIsoSession(client: OkHttpClient, mediaId: String, url: String) {
+    private val ranges = BlurayRangeReader(client) { PlaybackSessionRegistry.request(mediaId, url) }
     private val lock = Any()
     private val indexLock = Any()
     @Volatile private var handle = 0L
@@ -115,8 +115,7 @@ internal class BlurayIsoSession(client: OkHttpClient, url: String, headers: Map<
 /** 目录索引与正片复用 4 MiB 缓存。会话锁串行读写，取消可从其他线程发起。 */
 internal class BlurayRangeReader(
     private val client: OkHttpClient,
-    private val url: String,
-    private val headers: Map<String, String>,
+    private val resolveRequest: () -> PlaybackSessionRegistry.MediaRequest,
 ) {
     private val cache = ByteArray(4 * 1024 * 1024)
     private var start = -1L
@@ -260,6 +259,7 @@ internal class BlurayRangeReader(
 
     private fun newCall(position: Long, count: Int): Call {
         val end = position + count - 1
+        val (url, headers) = resolveRequest()
         val request = Request.Builder().url(url).apply { headers.forEach { (key, value) -> header(key, value) } }
             .header("Accept-Encoding", "identity").header("Range", "bytes=$position-$end").build()
         return client.newCall(request)

@@ -11,7 +11,7 @@ import androidx.media3.extractor.ts.ElementaryStreamReader
 import androidx.media3.extractor.ts.TsPayloadReader
 import java.io.IOException
 
-/** 创建时间：2026-10-07 15:35:00。只归一化 LPCM 排列，不引入音频或视频编解码器。 */
+/** 只归一化 LPCM 排列，不引入音频或视频编解码器。 */
 internal object BlurayLpcm {
     data class Packet(val bytes: ByteArray, val channels: Int, val sampleRate: Int,
         val validBits: Int, val storageBits: Int)

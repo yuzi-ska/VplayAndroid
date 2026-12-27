@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-28 14:00:00
- *
  * 制片公司 DTO：对应 Emby BaseItemDto.Studios 数组元素。
  *
  * 为什么单独建 DTO：

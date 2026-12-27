@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-30 19:00:00
- *
  * 共享元素过渡作用域注入：SharedTransitionLayout 在 VplayApp 顶层提供 SharedTransitionScope，
  * 通过 CompositionLocal 向下传递，避免逐层参数透传。AnimatedVisibilityScope 由各 NavHost
  * composable 的 AnimatedContentScope 提供，仍按参数传到卡片/详情头。

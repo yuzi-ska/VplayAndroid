@@ -3,6 +3,7 @@ package com.vplay.android.playback
 import com.vplay.android.domain.model.BaseItem
 import com.vplay.android.domain.model.PlaybackPlaylistSeed
 import com.vplay.android.domain.model.RandomPlaybackQueueSeed
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -29,15 +30,23 @@ class PlaybackRuntimeRegistriesTest {
                 currentItemId = "ep-1",
             ),
         )
-        PendingPlaybackOptions.set(mediaSourceId = "src-1", audioIndex = 1, subtitleIndex = 2)
+        PendingPlaybackOptions.set(PlaybackOptions("ep-1", "src-1", 1, 2))
 
         clearPlaybackNavigationRegistries()
 
         assertNull(PlaybackPlaylistRegistry.get("ep-1"))
         assertNull(RandomPlaybackQueueRegistry.findByItemId("ep-1"))
-        val pending = PendingPlaybackOptions.take()
-        assertNull(pending.mediaSourceId)
-        assertNull(pending.audioIndex)
-        assertNull(pending.subtitleIndex)
+        assertNull(PendingPlaybackOptions.take("ep-1"))
+    }
+
+    @Test
+    fun optionsAreConsumedOnceAndCannotCrossItems() {
+        val selection = PlaybackOptions("a", "source", 1, 2)
+        PendingPlaybackOptions.set(selection)
+        assertNull(PendingPlaybackOptions.take("b"))
+        assertNull(PendingPlaybackOptions.take("a"))
+        PendingPlaybackOptions.set(selection)
+        assertEquals(selection, PendingPlaybackOptions.take("a"))
+        assertNull(PendingPlaybackOptions.take("a"))
     }
 }

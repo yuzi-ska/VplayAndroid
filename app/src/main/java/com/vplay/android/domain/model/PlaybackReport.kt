@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-21 12:00:00
- *
  * 播放上报领域模型：用于 Sessions/Playing/Progress/Stopped 接口。
  *
  * PlayMethod 枚举：与桌面端保持一致，便于服务端识别播放策略。

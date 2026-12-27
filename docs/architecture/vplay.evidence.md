@@ -15,10 +15,16 @@
 | 弹幕取数、切集和开关 | `DandanplayDanmakuSource`、`PlayerDanmakuController` | `DandanplayDanmakuSourceTest`、`PlayerViewModelDanmakuTest`、`SettingsViewModelDanmakuTest` |
 | 首页续看和媒体库筛选 | `HomeViewModel`、`resolvePlaybackPositionTicks` | `HomeViewModelTest`、`HomeViewModelCacheTest` |
 | 首页续播入口和自适应导航 | `HomeResumeLead`、`BottomNavBar`、`SideNavRail` | `DetailInteractionTest`、`NavigationBarUiTest`、`AdaptiveLayoutTest` |
+| 令牌刷新、跨域跳转和拖动预览 | `PlaybackSessionRegistry.request`、`EmbyAuthInterceptor.RedirectGuard`、`PlayerViewModel.loadSeekThumbnails` | `EmbyNetworkSafetyTest`、`PlaybackServiceCoordinatorBindingTest`、`BlurayIsoTest`、`PlayerViewModelTest` |
 | 媒体源与外链鉴权 | `EmbyRepositoryImpl.startPlayback`、`EmbyUrlBuilder.buildStreamUrl`、`EmbyMediaSourceFactory` | `EmbyUrlBuilderTest`、`EmbyMediaSourceFactoryTest` |
+| 搜索会话、防抖和过滤 | `SearchTerm`、`SearchViewModel`、`librarySearchQuery` | `SearchViewModelTest`、`LibrarySearchTest` |
+| 批量读取设置与保存竞态 | `DataStoreSettingsStore.settingsSnapshot`、`homeSources`、`playbackPreferences`、`SettingsViewModel.refresh` | `ServiceSettingsTest`、`SettingsViewModelTest` |
+| 详情快照补写 | `DetailViewModel.load` | `DetailViewModelCacheTest` |
+| 起播预选与章节、同季列表 | `PlaybackOptions`、`PlaybackMediaEffects`、`loadPlaybackItem`、`loadEpisodePlaylist` | `PlaybackRuntimeRegistriesTest`、`PlayerViewModelTest`、`StateRecoveryRegressionTest` |
 | 起播、恢复和切集 | `PlayerViewModel`、`rememberPlaybackConnection`、`PlaybackSessionRegistry` | `PlayerViewModelTest`、`PlayerScreenResumeTest` |
-| 连播与手动队列 | `onPlaybackEnded`、`neighborItem`、`isQueueCommandAllowed` | `AutoNextEpisodeTest`、`PlayerQueueCommandsTest`、`AutoPlayNextSettingTest` |
-| 进度与会话切换 | `PlaybackCoordinator`、`PlaybackService` | `PlaybackCoordinatorTest`、`PlaybackServiceCoordinatorBindingTest` |
+| 连播与手动队列 | `onPlaybackEnded`、`neighborIndex`、`PlaybackPlaylistSeed.currentIndex`、`isQueueCommandAllowed` | `AutoNextEpisodeTest`、`PlayerQueueCommandsTest`、`AutoPlayNextSettingTest` |
+| 页面进度、缓冲与后台恢复 | `rememberPlayerPlaybackSnapshot`、`shouldPauseOnBackground` | `PlayerOptionSheetUiTest`、`PlayerScreenResumeTest` |
+| 进度、重播与会话切换 | `PlaybackCoordinator`、`PlaybackBinding`、`PlaybackService`、`stopPlaybackForSessionEnd` | `PlaybackCoordinatorTest`、`PlaybackServiceCoordinatorBindingTest` |
 | 折叠屏、片尾切屏、自动旋转和分屏防误触 | `resolvePlayerFoldableMode`、`rememberPlayerOrientationOverride`、`FollowRotationAfterManualTurn`、`resolvePlayerRequestedOrientation`、`setPlayerOrientationPolicy`、`PlayerFullscreenControls` | `MainActivityStartupTest`、`PlayerFoldablePostureTest`、`PlayerOrientationOverrideTest`、`PlayerOptionSheetUiTest` |
 | 字幕选择、跳转和渲染 | `resolvePreferredSubtitleOption`、`ExternalSubtitleParserFactory`、`renderSubtitleCues` | `PlayerTrackOptionsTest`、`ExternalSubtitleParserTest`、设备上的 `SubtitleCueLayoutTest` |
 | 杜比视界判定与播放错误 | `blockedDolbyVision`、`onVideoPathFailure`、`playbackErrorOf` | `VideoTrackDiagnosticTest`、`PlayerViewModelTest` |

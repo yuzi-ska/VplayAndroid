@@ -1,4 +1,4 @@
-/* Creation time: 2026-10-08 14:30:00 (UTC+8).
+/*
  * Compile the pinned libbluray translation unit here to use its cached NAV/CLPI
  * index without moving a live reader or exporting private library structures.
  * The upstream source retains its LGPL-2.1-or-later copyright and license.

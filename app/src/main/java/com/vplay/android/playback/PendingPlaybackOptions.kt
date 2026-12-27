@@ -1,47 +1,27 @@
-/*
- * 创建时间：2026-07-19 00:00:00
- *
- * 详情页起播前选中的轨/源，由 Player 消费后清空。
- * 不用路由 query 传参，避免扩展 Routes 与 URL 编码复杂度。
- */
-
 package com.vplay.android.playback
 
+import androidx.annotation.MainThread
+
+data class PlaybackOptions(
+    val itemId: String,
+    val mediaSourceId: String? = null,
+    val audioIndex: Int? = null,
+    val subtitleIndex: Int? = null,
+)
+
+/** 仅在导航到播放器期间持有预选，重试由当前播放器负责。 */
 object PendingPlaybackOptions {
-    @Volatile
-    private var mediaSourceId: String? = null
+    private var pending: PlaybackOptions? = null
 
-    @Volatile
-    private var audioIndex: Int? = null
-
-    @Volatile
-    private var subtitleIndex: Int? = null
-
-    fun set(
-        mediaSourceId: String? = null,
-        audioIndex: Int? = null,
-        subtitleIndex: Int? = null,
-    ) {
-        this.mediaSourceId = mediaSourceId
-        this.audioIndex = audioIndex
-        this.subtitleIndex = subtitleIndex
+    @MainThread
+    fun set(options: PlaybackOptions?) {
+        pending = options
     }
 
-    fun take(): Options {
-        val options = Options(
-            mediaSourceId = mediaSourceId,
-            audioIndex = audioIndex,
-            subtitleIndex = subtitleIndex,
-        )
-        mediaSourceId = null
-        audioIndex = null
-        subtitleIndex = null
-        return options
+    @MainThread
+    fun take(itemId: String): PlaybackOptions? {
+        val options = pending
+        pending = null
+        return options?.takeIf { it.itemId == itemId }
     }
-
-    data class Options(
-        val mediaSourceId: String?,
-        val audioIndex: Int?,
-        val subtitleIndex: Int?,
-    )
 }

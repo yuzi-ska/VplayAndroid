@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-09-25 14:55:00
- *
  * 播放器弹幕接线测试：未配置零请求、开关关闭不请求、匹配成功落到 Ready、
  * 切集取消在途请求且旧结果不覆盖新集、开关重开复用已加载条目、失败不影响播放。
  */
@@ -120,6 +118,32 @@ class PlayerViewModelDanmakuTest {
     }
 
     @Test
+    fun randomSwitch_clearsVisibleCommentsBeforeMetadataArrives() = runTest(testDispatcher) {
+        val pending = CompletableDeferred<BaseItem>()
+        val source = FakeDanmakuSource(DanmakuLoadResult.Matched(
+            DanmakuEpisode(7L, "Series", "Pilot"), listOf(danmakuItem(500L)),
+        ))
+        val repository = object : DanmakuRepository(episodeItem()) {
+            override suspend fun getUserItem(session: EmbySession, itemId: String, query: Map<String, Any?>) =
+                if (itemId == "item-2") pending.await() else super.getUserItem(session, itemId, query)
+        }
+        val vm = PlayerViewModel(repository, FakeSessionRepository(session), FakeHomeSourceSettingsStore(), source)
+        vm.load("item-1", null)
+        vm.consumeMediaLaunch(vm.uiState.value.mediaLaunch!!.token)
+        assertTrue(vm.uiState.value.danmaku is DanmakuUiState.Ready)
+        vm.switchTo(BaseItem("item-2", "", ""))
+        assertEquals("item-2", vm.uiState.value.currentItemId)
+        assertEquals(DanmakuUiState.Loading, vm.uiState.value.danmaku)
+        vm.setDanmakuEnabled(false)
+        vm.setDanmakuEnabled(true)
+        assertEquals(1, source.requests.size)
+        source.result = DanmakuLoadResult.NoMatch
+        pending.complete(BaseItem("item-2", "Second", "Movie"))
+        assertEquals(listOf("item-1", "item-2"), source.requests.map { it.itemId })
+        assertEquals(DanmakuUiState.NoMatch, vm.uiState.value.danmaku)
+    }
+
+    @Test
     fun switchTo_ignoresLateResultOfPreviousItem() = runTest(testDispatcher) {
         val source = FakeDanmakuSource(gate = CompletableDeferred())
         val vm = viewModel(source = source, item = episodeItem())
@@ -235,7 +259,7 @@ class PlayerViewModelDanmakuTest {
         }
     }
 
-    private class DanmakuRepository(private val item: BaseItem?) : FakeEmbyRepository() {
+    private open class DanmakuRepository(private val item: BaseItem?) : FakeEmbyRepository() {
         override suspend fun startPlayback(
             session: EmbySession,
             itemId: String,

@@ -17,7 +17,7 @@ import androidx.media3.extractor.ts.PesReader
 import androidx.media3.extractor.ts.TsPayloadReader
 import com.vplay.android.domain.model.MediaStream
 
-/** 创建时间：2026-10-07 15:25:00。只对已确认的 192 字节 HDMV 流解释蓝光私有类型。 */
+/** 只对已确认的 192 字节 HDMV 流解释蓝光私有类型。 */
 internal class BlurayTsPayloadReaderFactory(
     private val framing: M2tsFraming,
     private val audioStreams: List<MediaStream> = emptyList(),

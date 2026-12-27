@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-03 16:50:00
- *
  * 设置屏幕：底栏顶级 tab（无返回按钮，对齐收藏页形态）。缓存占用展示、清除缓存和
  * 缓存上限滑块。
  *
@@ -108,7 +106,7 @@ fun SettingsScreen(
 
     LaunchedEffect(bottomTabRefreshToken) {
         bottomTabRefreshToken?.let { token ->
-            viewModel.refreshFromBottomTab()
+            viewModel.refresh()
             onBottomTabRefreshConsumed(token)
         }
     }

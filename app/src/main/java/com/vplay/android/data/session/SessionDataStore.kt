@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-22 12:00:00
- *
  * 会话数据存储：使用 Preferences DataStore 持久化 EmbySession。
  *
  * 设计原则：

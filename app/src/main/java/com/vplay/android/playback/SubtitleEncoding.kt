@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-26 12:00:00
- *
  * 外挂文本字幕的编码归一化：media3 的 SsaParser/WebvttParser/SubripParser 只认
  * UTF-8/UTF-16（UTF-16 需 BOM，无 BOM 一律按 UTF-8 解码）。国内字幕组的 .ass/.srt
  * 常为 GBK/GB2312 编码，被按 UTF-8 解码会乱码；字节序列无效时解析器抛异常，

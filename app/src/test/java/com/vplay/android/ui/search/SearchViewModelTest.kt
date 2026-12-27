@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-03 18:40:00
- *
  * SearchViewModel 测试：本地即时层、防抖单请求、合并去重整表替换、失败 backoff 保留本地结果。
  * delay 由 runTest 虚拟时钟驱动：advanceUntilIdle 前即"防抖窗口内"，天然可断言中间态。
  */
@@ -16,6 +14,7 @@ import com.vplay.android.domain.model.EmbySession
 import com.vplay.android.domain.model.ItemsPage
 import com.vplay.android.domain.search.LibrarySearchItemType
 import com.vplay.android.domain.search.SEARCH_REMOTE_BACKOFF_MS
+import com.vplay.android.domain.repository.SessionRepository
 import com.vplay.android.test.FakeContentCacheStore
 import com.vplay.android.test.FakeEmbyRepository
 import com.vplay.android.test.FakeSessionRepository
@@ -23,6 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -83,6 +83,37 @@ class SearchViewModelTest {
     )
 
     @Test
+    fun slowSession_waitsForLoginAndOnlySearchesLatestInput() = runTest(testDispatcher) {
+        for (next in listOf("film", "book", "")) {
+            val session = CompletableDeferred<EmbySession?>()
+            val sessions = object : SessionRepository by FakeSessionRepository() {
+                override suspend fun loadSession() = session.await()
+            }
+            val repo = SearchFakeEmbyRepository()
+            val vm = SearchViewModel(repo, sessions)
+            vm.onQueryChange("film")
+            advanceTimeBy(600)
+            assertNull(vm.uiState.value.remoteError)
+            if (next != "film") vm.onQueryChange(next)
+            session.complete(testSession)
+            advanceUntilIdle()
+            assertEquals(if (next.isEmpty()) 0 else 1, repo.searchCallCount)
+            assertEquals(next.ifEmpty { null }, repo.lastSearchQuery?.get("SearchTerm"))
+            assertNull(vm.uiState.value.remoteError)
+        }
+    }
+
+    @Test
+    fun missingSession_doesNotContactServer() = runTest(testDispatcher) {
+        val repo = SearchFakeEmbyRepository()
+        val vm = SearchViewModel(repo, FakeSessionRepository())
+        vm.onQueryChange("film")
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.remoteError)
+        assertEquals(0, repo.searchCallCount)
+    }
+
+    @Test
     fun onQueryChange_localResultsAppearBeforeRemoteFires() = runTest(testDispatcher) {
         val repository = SearchFakeEmbyRepository(
             remoteItems = listOf(BaseItem(id = "remote-batman", name = "Batman Returns", type = "Movie")),
@@ -111,9 +142,13 @@ class SearchViewModelTest {
         val viewModel = createViewModel(repository)
 
         viewModel.onQueryChange("ba")
+        advanceTimeBy(300)
         viewModel.onQueryChange("bat")
+        advanceTimeBy(300)
         viewModel.onQueryChange("batman")
-        advanceUntilIdle()
+        advanceTimeBy(499)
+        assertEquals(0, repository.searchCallCount)
+        advanceTimeBy(2)
 
         assertEquals(1, repository.searchCallCount)
         assertEquals("batman", repository.lastSearchQuery?.get("SearchTerm"))
@@ -199,9 +234,9 @@ class SearchViewModelTest {
         gate.complete(Unit)
         advanceUntilIdle()
         val state = viewModel.uiState.value
-        assertEquals("", state.query)
+        assertEquals("", state.term.raw)
         assertTrue(state.results.isEmpty())
-        assertTrue(!state.isRemoteSearching && !state.hasSearched)
+        assertTrue(!state.isRemoteSearching && state.term.tooShort)
     }
 
     @Test

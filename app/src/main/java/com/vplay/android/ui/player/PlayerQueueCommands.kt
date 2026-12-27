@@ -23,21 +23,12 @@ fun createQueueCommandsPlayer(
         }
 
     override fun getAvailableCommands(): Player.Commands {
-        val superCommands = super.getAvailableCommands()
-        val builder = Player.Commands.Builder()
-        // 决策与 isCommandAvailable 共用同一函数，保证 Player 契约两口径恒一致；
-        // add 幂等，重复添加无害
-        for (index in 0 until superCommands.size()) {
-            val command = superCommands.get(index)
-            if (isQueueCommandAllowed(command, hasNext(), hasPrevious())) {
-                builder.add(command)
-            }
-        }
-        // media3 单条目 timeline 的 super 集不含 SEEK_TO_NEXT，这里按状态补入
+        val builder = super.getAvailableCommands().buildUpon()
+        val next = hasNext()
+        val previous = hasPrevious()
         for (command in QUEUE_SEEK_COMMANDS) {
-            if (isQueueCommandAllowed(command, hasNext(), hasPrevious())) {
-                builder.add(command)
-            }
+            if (isQueueCommandAllowed(command, next, previous)) builder.add(command)
+            else builder.remove(command)
         }
         return builder.build()
     }

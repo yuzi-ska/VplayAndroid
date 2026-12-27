@@ -4,7 +4,7 @@
 
 ## 架构边界
 
-- UI 只消费 domain 模型和 Repository 契约，不直接引用 DTO 或 `data/emby` 实现。
+- UI 通过 domain 模型和 Repository 契约访问媒体数据。既有缓存、设置、首页和弹幕接口见[依赖方向](../backend/directory-structure.md#依赖方向)。不直接引用 DTO 或 `data/emby` 实现。
 - 已知例外（不要扩大）：`ui/home/HomeViewModel` 直接读 `playback.PlaybackStateStaleness.version`（生产者在 playback，消费方只拿一个 `StateFlow<Long>` 版本号，不碰播放实现与凭据）；新增跨层信号前先确认能否走 domain 契约，参照 `backend/index.md` 的 `startPlayback ↔ AndroidDeviceProfile` 先例。
 - 屏幕状态放在对应 ViewModel；Composable 负责渲染和用户事件转发，不直接发起 Repository 请求。
 - **一个文件只承载一个职责**：屏幕文件混入「状态机 + 画面宿主 + 弹层 + 数据翻译 + 覆盖控件」时必须按职责拆到同包新文件，参照 `ui/player/`；`// region` 只能用于同一职责内部分段，不得给巨型文件做视觉隔断。完整体量与归位规则在 [目录与分层](../backend/directory-structure.md)（该文件同时约束 `ui/` 命名）。
@@ -71,7 +71,7 @@
 - `AppContainer.authExpiryTokens` 是唯一跨层信号，必须 `replay = 1`：启动预热的内网探测可能在 VplayApp 订阅前就收到 401，不重放会丢事件。`VplayApp` 收集后交给 `handleAuthExpiry`，**只有失效 token 仍等于当前会话的 `accessToken`** 才 `clearSession()` 并登出；比对既保证重放幂等，也防止重新登录后晚到的旧 401 踢掉新会话。清会话失败仍必须登出——死 token 留在本地只会让后续每个请求继续 401。
 - 登出只有一条通道 `VplayApp.endSession(expiredSession)`：账号退出（`onLoggedOut` → `onSessionEnded(false)`）与 401 会话失效共用，`VplayNavHost` 不再自己做注册表清理和 `navigate(LOGIN)`。两条路径各导航一次会把返回栈推平两遍，重放事件还会二次 Toast。
 - 顺序固定：清会话 → 清播放列表/随机队列注册表 → 停播放（`stopPlaybackForSessionEnd` 复用 `stopPlaybackForExit` 的临时 MediaController 路径）→ 仅 `expiredSession` 时 Toast → 唯一一次 `navigate(LOGIN){popUpTo(0){inclusive=true}}`。停播放不能省：被踢回登录页时媒体服务还在前台放，用户会听到上一个会话的声音。
-- 账号切换（`VplayNavHost` 的 `onAccountChanged`）复用同一份 `stopPlaybackForSessionEnd`，不另写停播逻辑；切号失败只显示错误并保留原会话，不触发登出。
+- 切号和登出通过 `stopPlaybackForSessionEnd` 捕获当时需停播的旧媒体注册键。重新认证仍刷新首页，同一服务器的同一用户保留有效播放。控制器迟到时只允许停止捕获的目标，不得停止后来启动的媒体。切号失败保留原会话。
 - 401/403 的首页错误文案按类别中文化（「登录已失效，请重新登录」/「服务器拒绝访问，请稍后重试」），不得把 `HTTP request failed: ... (status 401)` 原文直接当主文案。
 - 401 只做清会话回登录，不自动重试、不保留死 token；已保存账号列表保留，重新登录后按 `serverUrl + userId` upsert 同一账号并拿到新 token。
 
@@ -121,8 +121,13 @@
 - `resolvePlayerOptionSheetPresentation` 在悬停时用 `Embedded` 把面板放进下半屏。常规全屏窗口宽度达到 `600dp`，或横向窗口至少 `500dp` 宽时，从右侧打开 `SideDrawer`。其余窗口从底部打开 `BottomSheet`。
 - 右侧面板的宽度取窗口宽度的 42%，再限制在 `280–360dp`。面板内容按 `End` 和上下边缘的导航栏与挖孔留白。横屏左侧有挖孔时，标题和选项仍与面板左缘对齐。点面板外的区域或按返回键可关闭，滑动时保持打开。展开面板时隐藏画面上的播放控件和跳过按钮。
 - 面板内容超出可见范围时固定标题，滚动主体。列表使用 `LazyColumn`，较长的设置内容使用 `verticalScroll`。右侧抽屉拦截穿透时在 `PointerEventPass.Main` 做命中判断并保留子项的手势事件。
+- 普通页面在 ON_STOP 时按播放意图暂停正在播放或缓冲的媒体。保留手动暂停和片尾状态，PiP 继续播放。后台到达的起播指令等页面可见再消费。
+- 进度条、跳过标记和恢复位置共享 `rememberPlayerPlaybackSnapshot`。同一批 Media3 事件只采样一次。仅前台有播放意图且处于就绪或缓冲时轮询，拖动时不覆盖预览。暂停时仍响应显式 seek。
+- 应用队列可用性复用冻结列表的当前下标，查询命令集时每个方向只检查一次。系统 MediaSession 继续绑定单媒体 ExoPlayer，不将系统上一项、下一项解释为剧集切换。
 - 暂停后从息屏或后台回到同一条目时，`PlayerScreen` 在 `ON_START` 重连已断开的控制器，恢复所记进度和片源并保持暂停。全屏、悬停控制台与中央双击统一通过 `toggleOrRecoverPlayback` 恢复播放。恢复与切集共用取消和 `switchToken` 检查。
 - 恢复期间合并显式播放请求，复用在途的 PlaybackInfo 请求或待提交起播指令。已就绪的有效零点以及确认跳转到的 `0ms` 可以覆盖旧进度。未就绪或断连时保留旧进度。前台自动恢复窗口在当前条目完成一次重试或 Service 确认进度推进后结束。
+- 切集成功时立即清空上集弹幕并取消其请求，不能等新标题返回。控制器通知条目改变时取消旧标题、章节和季集列表任务。同条目刷新媒体信息保留这些任务。
+- 拖动预览按本次起播的媒体注册键校验归属。同账号更换令牌时，索引和图片使用新凭据，切集或退出后丢弃旧结果。
 - 退出或切集时作废未提交的起播指令并清理对应注册项。Compose 调用 `setMediaItem` 前，按指令 token 核对 ViewModel 的最新状态。
 - 参数滑块统一用 `ui/components/VplaySlider`（播放器弹层与设置页同一组件）：只有水平拖动改值，点按轨道与竖向滑动不改值、不消费手势（竖向滑动交给弹层/页面滚动），拖动中预览、松手落盘。禁止再引入按下轨道即改值、且在其区域内吞掉全部手势的 Material3 `Slider`。
 - `VplaySlider` 外观必须复用 Material3 官方 `SliderDefaults.Track` / `SliderDefaults.Thumb` 渲染，不得自绘仿制（自绘版本已因外观不符被回退）。Track 必须显式传 `thumbTrackGapSize = 8.dp`（= 官方 HandleWidth 4dp/2 + ActiveHandleLeadingSpace 6dp）：官方靠内部状态 `sliderState.thumbWidth` 计算留空，应用层写不进去，缺省时留空偏小、最小/最大刻度点会顶到轨道圆角边缘，与原版外观不一致。
@@ -178,7 +183,7 @@
 - `catch (e: CancellationException) { throw e }` 必须在 `catch (e: Exception)` 之前；错误细则见 [后端 error-handling](../backend/error-handling.md)。
 - 可独立断言的分支逻辑抽 `internal` 顶层纯函数（参照 `resolvePlaybackPositionTicks`、`calculatePlayPercentage`），配 JVM 单测。
 - **SWR 缓存接入**（Home/Library/Detail/Favorites 已实现）：冷启动先渲染快照（`isRefreshing=true`）→ 后台拉新 → 完整取回后整表替换并写回 → 失败保留旧内容**并置 `refreshError` 一次性提示（UI 弹 Snackbar 后调 `consumeRefreshError` 清除），禁止静默失败**；快照必须绑定规范化 `serverUrl + userId` 校验；快照先行渲染让页面提前可交互，刷新完成/失败写状态时必须以**当前 state**为基础合并（不得用 load 开始时捕获的旧引用覆盖刷新窗口内的乐观更新，参照 `DetailViewModel.load` 的 userData 合并）。细则见 [持久化规范](../backend/database-guidelines.md)。
-- 搜索页首次进入才自动聚焦。从详情返回保留搜索词和结果，不重新唤起键盘。远程请求中仍可清空搜索词并取消请求。
+- 搜索页首次进入才自动聚焦。输入防抖与会话加载并行，加载中不能提示未登录。从详情返回保留搜索词和结果，不重新唤起键盘。远程请求中仍可清空搜索词并取消请求。
 - 搜索页（`ui/search/`）：本地即时层 + 500ms 防抖远程层，结果混合形态（电影/剧集竖海报占 1 格、单集整行横条，同一 `LazyVerticalGrid` 用 `GridItemSpan` 混排）；远程失败行内提示不整屏 Error。打分规则见 [后端搜索规范](../backend/index.md)。
 - 设置页（`ui/settings/`）：**底栏第 4 个顶级 tab**（LargeTopAppBar 无返回按钮，对齐收藏页形态），不走顶栏图标入口；新用户设置项先进设置页信息架构与 `data/settings/SettingsStore`，不散落新入口；「外观」分区放全局「莫奈取色」开关（`monet_color_enabled`，默认开；通过 `SettingsStore.monetColorEnabledFlow` 实时驱动根主题 `VplayTheme(dynamicColor = ...)` 与 `LocalMonetColorEnabled`，在 Android 8.1+ 直接经 `WallpaperManager.getWallpaperColors(FLAG_SYSTEM)` 与 `wall_paper_seed_color` 提取桌面壁纸有彩种子并通过 OKLCH 生成完整 Material 3 色板（绕过部分 OEM ROM 未开系统壁纸取色时锁死默认蓝 overlay），详情页同步启用海报取色，关闭或壁纸/海报取色失效时全应用回退默认主题色 `VplayBlue`）；「首页」分区放三个来源选择器（精选轮播 / 继续观看 / 最新媒体），共用 `ui/settings/HomeSourceSelector.kt` 的按钮行 + ModalBottomSheet 与同一套 toggle 语义（`HomeSourceKind` 分发），不复制第二份实现；缓存上限用**区间滑块**（MIN/MAX/STEP 常量收敛在 SettingsStore，拖动中只动本地值、`onValueChangeFinished` 才落盘）；清除缓存等不可逆动作走 AlertDialog 二次确认，账号退出和账号删除统一从首页头像管理。
 - 首页来源筛选（三处独立存储，空列表 = 全部库）：未选中的库在对应模块**零请求、零渲染**（每库最新一排、懒加载与快照一并收敛，`HomeUiData.views` 即"参与首页每库分区的库"）；继续观看收窄时每库一次带 `ParentId` 的并行请求，多库合并按 `UserData.LastPlayedDate` 降序稳定排序（细则见 [后端规范](../backend/index.md)）；选择器一律放设置页，正文不放筛选控件，切换后下次回到首页生效。
@@ -229,6 +234,8 @@
 - **Token 本地加密与冷启动预热**：`SessionDataStore` 经 `SessionTokenCipher`（Android Keystore AES-256-GCM，`enc:v1:` 前缀）加密落盘 `accessToken` 与多账号列表，读取旧明文自动兼容迁移；`clearSession(expectedToken)` 解密后比对；`AppContainer.warmUp()` 在 Splash 与 Application IO 协程预热 `deviceId` 与图片缓存上限，消除主线程 `runBlocking`。
 - `:app:testDebugUnitTest` 用 Robolectric 和 `compose-ui-test-junit4` 检查右侧面板的点击关闭、滚动和挖孔边距，也覆盖全屏播控（含 `360dp` 窄竖屏）、锁屏解锁以及左侧导航和底部导航的交互。
 - 全屏与悬停控件共享 `rememberPlayerPlaybackSnapshot`、`PlayerScrubBar` 和时间戳格式。全屏播放时，仅在无面板、无拖动、无错误的情况下，控制栏才会在 4 秒后自动隐藏。
-- **系统媒体控制、音频焦点与 PiP 比例钳位**：`EmbyMediaSourceFactory` 为 `MediaItem` 填充 `MediaMetadata`（片名/副标题/`artist`/无 `api_key` 封面 URI），直达播放异步补齐后通过 `replaceMediaItem` 无缝同步（`BlurayIsoMediaSource` 实现 `canUpdateMediaItem`/`updateMediaItem` 保留章节 extras，且 `PlayerViewModel`/`PlaybackService`/`PlayerVideoSurface` 均按 `itemId`/`mediaId` 变更门控，防止同集元数据刷新误清轨道错误或重置音轨/倍速）；`PlaybackService` 配置 `CacheBitmapLoader` + 信任源认证 `createArtworkDataSourceFactory`（`@Volatile embySession` + 冷启动同源 `PlaybackSessionRegistry` 兜底 token）、`setSessionActivity(MainActivity)`、`10s` 快进退步长、音频焦点托管（`USAGE_MEDIA` + `AUDIO_CONTENT_TYPE_MOVIE`）、`setHandleAudioBecomingNoisy(true)` 与持续 `observeSession()` 订阅（`runCatchingCancellable`）；`MainActivity` 将 PiP 宽高比经 `clampPictureInPictureAspectRatioPair` 钳位在 `[100/239, 239/100]` 并传入 `setSourceRectHint`，防止 2.40:1 宽银幕电影 PiP 静默失效。
+- **系统媒体控制、音频焦点与 PiP 比例钳位**：`EmbyMediaSourceFactory` 为 `MediaItem` 填充 `MediaMetadata`（片名/副标题/`artist`/无 `api_key` 封面 URI），直达播放异步补齐后通过 `replaceMediaItem` 无缝同步（`BlurayIsoMediaSource` 实现 `canUpdateMediaItem`/`updateMediaItem` 保留章节 extras，且 `PlayerViewModel`/`PlaybackService`/`PlayerVideoSurface` 均按 `itemId`/`mediaId` 变更门控，防止同集元数据刷新误清轨道错误或重置音轨/倍速）；`PlaybackService` 配置 `CacheBitmapLoader` + 信任源认证 `createArtworkDataSourceFactory`（`PlaybackBinding.account` + 冷启动同源 `PlaybackSessionRegistry` 兜底 token）、`setSessionActivity(MainActivity)`、`10s` 快进退步长、音频焦点托管（`USAGE_MEDIA` + `AUDIO_CONTENT_TYPE_MOVIE`）、`setHandleAudioBecomingNoisy(true)` 与持续 `observeSession()` 订阅（`runCatchingCancellable`）；`MainActivity` 将 PiP 宽高比经 `clampPictureInPictureAspectRatioPair` 钳位在 `[100/239, 239/100]` 并传入 `setSourceRectHint`，防止 2.40:1 宽银幕电影 PiP 静默失效。
+- 详情起播、章节跳转和选集共用 `playItem`。媒体源和轨道只属于预选的条目。导航创建播放器时按条目取一次 `PlaybackOptions`，获取会话失败只在该 ViewModel 内保留预选供重试，成功或退出即清除。
+- `PlaybackMediaEffects` 负责向控制器提交媒体及更新系统标题和封面。同条目刷新保留注册键、轨道选择和播放错误。缺少展示信息时在起播后一次读取当前条目与章节，整季加载失败仍显示当前集。已有列表及标题时只补章节。切集成功和退出时取消旧任务，切集失败保留原任务。
 - **PlayerViewModel 职责拆分**：弹幕状态与取数偏好抽至 `PlayerDanmakuController`，无状态启动/错误映射/章节与季集种子解析抽至 `PlayerPlaybackSupport`，保持既有 `PlayerViewModel` 公共契约不变。
 - **注册表收敛与进程恢复**：退出播放、登出、401 失效、切号与 `PlaybackService.onDestroy` 统一调 `clearPlaybackNavigationRegistries()` 一次清理播放列表、随机队列与预选参数；`PlayerScreen` 用 `rememberSaveable(itemId)` 持久化实际切集后的集 ID，进程被杀重建后从实际在播集恢复（不误带初始集 `resumeTicks`），`PlayerViewModel` 重建出的季集种子同步回写 `PlaybackPlaylistRegistry`。

@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-24 12:00:00
- *
  * MediaController 生命周期管理：连接 PlaybackService 并提供状态观察。
  *
  * 设计原则：
@@ -20,7 +18,6 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -40,7 +37,7 @@ class PlaybackConnection(
 ) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private val _controller = mutableStateOf<MediaController?>(null)
-    val controller: State<MediaController?> = derivedStateOf { _controller.value }
+    val controller: State<MediaController?> = _controller
     private val _error = mutableStateOf<Exception?>(null)
     val error: State<Exception?> = _error
 
@@ -118,7 +115,6 @@ class PlaybackConnection(
             controllerFuture = null
             MediaController.releaseFuture(future)
         }
-        _controller.value = null
     }
 }
 

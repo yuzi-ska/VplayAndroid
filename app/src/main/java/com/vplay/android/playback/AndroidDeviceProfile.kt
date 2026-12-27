@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-22 12:00:00
- *
  * Android DeviceProfile：Media3/MediaCodec 专用设备能力描述。
  *
  * 为什么不复用桌面 profile：

@@ -1,9 +1,3 @@
-/*
- * 创建时间：2026-06-27 14:00:00
- *
- * 媒体详情屏幕：展示单个媒体项的详细信息。
- */
-
 package com.vplay.android.ui.detail
 
 import androidx.activity.compose.LocalActivity
@@ -69,7 +63,7 @@ import com.vplay.android.domain.model.Person
 import com.vplay.android.domain.model.PlaybackPlaylistSeed
 import com.vplay.android.domain.model.createPlaybackPlaylistSeed
 import com.vplay.android.domain.model.resolvePlaybackPositionTicks
-import com.vplay.android.playback.PendingPlaybackOptions
+import com.vplay.android.playback.PlaybackOptions
 import com.vplay.android.ui.components.ErrorDetailDialog
 import com.vplay.android.ui.components.ErrorState
 import com.vplay.android.ui.components.LoadingState
@@ -87,12 +81,10 @@ fun DetailScreen(
     // 本 entry 的媒体项 id：滚动语义需在 Success 之前就能算出滚动键
     itemId: String,
     onNavigateBack: () -> Unit,
-    onNavigateToPlayer: (itemId: String, resumeTicks: Long?, playlistSeed: PlaybackPlaylistSeed?) -> Unit,
+    onNavigateToPlayer: (PlaybackOptions, Long?, PlaybackPlaylistSeed?) -> Unit,
     onNavigateToPerson: (personId: String) -> Unit,
     // 详情内下钻（相似项、单集）走路由导航，保持 NavBackStackEntry 与屏幕内容一致
     onNavigateToDetail: (itemId: String) -> Unit,
-    // 保留来源页，切集后可返回原来的选集位置
-    onSwitchEpisode: (episodeId: String) -> Unit = onNavigateToDetail,
     // 所属剧集：优先 pop 回栈内 Series，避免叠两层同一剧集
     onNavigateToParentSeries: (seriesId: String) -> Unit,
     onNavigateToHome: () -> Unit,
@@ -134,20 +126,14 @@ fun DetailScreen(
     }
 
     val successState = uiState as? DetailUiState.Success
-    fun playItem(state: DetailUiState.Success, target: BaseItem) {
+    fun playItem(state: DetailUiState.Success, target: BaseItem, ticks: Long? = null) {
         // 切换到另一集时不能沿用顶部续播目标的源和轨道。
-        if (target.id == state.playbackTarget?.id) {
-            PendingPlaybackOptions.set(
-                mediaSourceId = state.selectedMediaSourceId,
-                audioIndex = state.selectedAudioIndex,
-                subtitleIndex = state.selectedSubtitleIndex,
-            )
-        } else {
-            PendingPlaybackOptions.set()
-        }
+        val options = if (target.id == state.playbackTarget?.id) {
+            PlaybackOptions(target.id, state.selectedMediaSourceId, state.selectedAudioIndex, state.selectedSubtitleIndex)
+        } else PlaybackOptions(target.id)
         onNavigateToPlayer(
-            target.id,
-            resolvePlaybackPositionTicks(target).takeIf { it > 0 },
+            options,
+            ticks ?: resolvePlaybackPositionTicks(target).takeIf { it > 0 },
             buildDetailPlaybackPlaylistSeed(state, target),
         )
     }
@@ -247,7 +233,7 @@ fun DetailScreen(
                 onPlayEpisode = { playItem(successState, it) },
                 onEpisodeClick = { episodeId ->
                     if (episodeId != successState.item.id) {
-                        onSwitchEpisode(episodeId)
+                        onNavigateToDetail(episodeId)
                     } else {
                         showEpisodePreview = false
                     }
@@ -462,22 +448,13 @@ fun DetailScreen(
                                 onChapterClick = { ticks ->
                                     success.playbackTarget?.let { target ->
                                         saveScroll()
-                                        PendingPlaybackOptions.set(
-                                            mediaSourceId = success.selectedMediaSourceId,
-                                            audioIndex = success.selectedAudioIndex,
-                                            subtitleIndex = success.selectedSubtitleIndex,
-                                        )
-                                        onNavigateToPlayer(target.id, ticks, buildDetailPlaybackPlaylistSeed(success))
+                                        playItem(success, target, ticks)
                                     }
                                 },
                                 onEpisodeClick = { episodeId ->
-                                    saveScroll()
-                                    onNavigateToDetail(episodeId)
-                                },
-                                onSwitchEpisode = { episodeId ->
                                     if (episodeId != success.item.id) {
                                         saveScroll()
-                                        onSwitchEpisode(episodeId)
+                                        onNavigateToDetail(episodeId)
                                     }
                                 },
                                 onOpenEpisodePreview = {
@@ -551,7 +528,6 @@ private fun DetailContent(
     onChapterClick: (ticks: Long) -> Unit,
     onEpisodeClick: (itemId: String) -> Unit,
     onPlayEpisode: (BaseItem) -> Unit,
-    onSwitchEpisode: (itemId: String) -> Unit,
     onOpenEpisodePreview: () -> Unit,
     onParentSeriesClick: (() -> Unit)?,
     onSelectMediaSource: (String) -> Unit,
@@ -631,7 +607,7 @@ private fun DetailContent(
                         accentColor = accentColor,
                         onSeasonClick = onSeasonClick,
                         onPlayEpisode = onPlayEpisode,
-                        onEpisodeClick = if (item.type == "Series") onEpisodeClick else onSwitchEpisode,
+                        onEpisodeClick = onEpisodeClick,
                         onOpenPreview = onOpenEpisodePreview,
                     )
                 }

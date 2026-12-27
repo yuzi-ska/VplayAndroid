@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-24 18:00:00
- *
  * Vplay 形状定义：按 frontdesign.md 的控件语义映射 Material 3 shapes。
  *
  * 设计原则：

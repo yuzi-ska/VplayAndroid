@@ -3,6 +3,7 @@ package com.vplay.android.playback
 import androidx.media3.common.ParserException
 import androidx.media3.common.MediaItem
 import android.content.ContextWrapper
+import com.vplay.android.domain.model.EmbySession
 import com.vplay.android.domain.model.PlaybackSession
 import com.vplay.android.domain.model.PlayMethod
 import okhttp3.OkHttpClient
@@ -51,20 +52,41 @@ class BlurayIsoTest {
         client.dispatcher.executorService.shutdownNow()
     }
     private fun reader(http: OkHttpClient = client) =
-        BlurayRangeReader(http, server.url("/original.iso").toString(), mapOf("X-Emby-Token" to "test-token"))
-            .also(readers::add)
+        BlurayRangeReader(http) {
+            PlaybackSessionRegistry.MediaRequest(server.url("/original.iso").toString(), mapOf("X-Emby-Token" to "test-token"))
+        }.also(readers::add)
 
     @Test fun staticIsoMarkedAsDirectStreamStillUsesTheNativeDiscSource() {
         for (method in listOf(PlayMethod.DirectPlay, PlayMethod.DirectStream)) {
             val session = PlaybackSession("iso-test", playMethod = method, container = "ISO", streamUrl = "https://example.test/stream?static=true")
-            PlaybackSessionRegistry.put("iso-test", session)
+            PlaybackSessionRegistry.put("iso-test", session, EmbySession("https://example.com", "test-token", "user"))
             try {
                 val item = MediaItem.Builder().setMediaId("iso-test").build()
-                val factory = EmbyMediaSourceFactory.createPlaybackMediaSourceFactory(ContextWrapper(null), client) { "iso-test" }
+                val factory = EmbyMediaSourceFactory.createPlaybackMediaSourceFactory(ContextWrapper(null), client)
                 val source = factory.createMediaSource(item)
                 assertTrue(source is BlurayIsoMediaSource)
                 assertSame(item, source.mediaItem)
             } finally { PlaybackSessionRegistry.remove("iso-test") }
+        }
+    }
+
+    @Test fun newRangesUseRenewedCredentialsWithoutReopeningTheDisc() {
+        val account = EmbySession(server.url("/").toString(), "first", "user")
+        val url = server.url("/original.iso?api_key=first").toString()
+        val media = PlaybackSession("film", playMethod = PlayMethod.DirectPlay, streamUrl = url,
+            httpHeaders = mapOf("X-Emby-Token" to account.accessToken))
+        PlaybackSessionRegistry.put("disc", media, account)
+        try {
+            val reader = BlurayRangeReader(client) { PlaybackSessionRegistry.request("disc", url) }.also(readers::add)
+            reader.probe()
+            assertEquals("first", server.takeRequest().getHeader("X-Emby-Token"))
+            PlaybackSessionRegistry.forAccount("disc", account.copy(accessToken = "second"))
+            reader.read(655360L, 2048, ByteBuffer.allocate(2048))
+            val next = server.takeRequest()
+            assertEquals("second", next.getHeader("X-Emby-Token"))
+            assertEquals("second", next.requestUrl!!.queryParameter("api_key"))
+        } finally {
+            PlaybackSessionRegistry.remove("disc")
         }
     }
 

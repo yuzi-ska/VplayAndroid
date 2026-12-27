@@ -15,7 +15,7 @@ import androidx.media3.extractor.ts.ElementaryStreamReader
 import androidx.media3.extractor.ts.TsPayloadReader
 import java.io.EOFException
 
-/** 创建时间：2026-10-07 15:45:00。保留 Media3 帧解析，HDMV core + HD 合成一个解码访问单元。 */
+/** 保留 Media3 帧解析，HDMV core + HD 合成一个解码访问单元。 */
 internal class BlurayDtsReader(language: String?, roles: Int, private val clipped: Boolean = false) : ElementaryStreamReader {
     // Media3 1.10.1 的 DTS-HD 头部上限，库内常量是包私有。
     private val reader = DtsReader(language, roles, 4096, MimeTypes.VIDEO_MP2T)

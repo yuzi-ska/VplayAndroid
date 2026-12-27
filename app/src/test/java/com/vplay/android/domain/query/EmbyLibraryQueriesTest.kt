@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-29 18:10:00
- *
  * EmbyLibraryQueries 测试：确认按 collectionType 规范化的查询参数与音乐库过滤。
  */
 

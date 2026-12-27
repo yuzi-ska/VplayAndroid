@@ -1,49 +1,87 @@
-/*
- * 创建时间：2026-06-24 12:00:00
- *
- * PlaybackSession 内存注册表：解决 MediaItem 跨进程传递丢失 localConfiguration 的问题。
- *
- * 为什么需要：
- * - MediaController 跨进程传递 MediaItem 时，localConfiguration（包含 uri/headers/subtitles）会被剥离
- * - Service 端需要按 mediaId 重建完整的 MediaItem
- * - Service 端需要 PlaybackSession 提供的 http headers 来配置 DataSource.Factory
- *
- * 实现细节：
- * - 使用 ConcurrentHashMap 保证线程安全（UI 线程 put，Service 线程 get）
- * - mediaId 以 itemId 开头，应用内每次起播使用独立的启动指令键
- * - UI 回收未提交的会话，Service 回收已接管的会话。替换媒体的窗口允许两者短暂共存
- */
-
 package com.vplay.android.playback
 
+import com.vplay.android.core.network.EmbyAuthInterceptor
+import com.vplay.android.data.emby.EmbyUrlBuilder
+import com.vplay.android.domain.model.EmbySession
 import com.vplay.android.domain.model.PlaybackSession
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 object PlaybackSessionRegistry {
 
-    private val registry = ConcurrentHashMap<String, PlaybackSession>()
+    private data class Entry(
+        val account: MutableStateFlow<EmbySession>,
+        val original: PlaybackSession,
+        val playback: PlaybackSession = original,
+        val renewedUrls: Map<String, String> = emptyMap(),
+    ) {
+        fun belongsTo(other: EmbySession): Boolean {
+            val current = account.value
+            return current.userId == other.userId && current.serverUrl.trimEnd('/') == other.serverUrl.trimEnd('/')
+        }
+    }
+
+    private val registry = ConcurrentHashMap<String, Entry>()
     private val stopPositionsMs = ConcurrentHashMap<String, Long>()
     private val playbackAdvanceTimesMs = ConcurrentHashMap<String, Long>()
 
-    /**
-     * 存入 PlaybackSession。
-     *
-     * @param mediaId MediaItem 使用的注册键
-     * @param session 完整的 PlaybackSession
-     */
-    fun put(mediaId: String, session: PlaybackSession) {
-        registry[mediaId] = session
+    fun put(mediaId: String, session: PlaybackSession, owner: EmbySession): StateFlow<EmbySession> {
+        val entry = Entry(MutableStateFlow(owner), session)
+        registry[mediaId] = entry
+        return entry.account
     }
 
-    /**
-     * 获取 PlaybackSession。
-     *
-     * @param mediaId 编码后的 mediaId
-     * @return PlaybackSession，不存在时返回 null
-     */
-    fun get(mediaId: String): PlaybackSession? {
-        return registry[mediaId]
+    fun get(mediaId: String): PlaybackSession? = registry[mediaId]?.playback
+
+    // 连接控制器是异步的，停播只能作用于发起操作时已存在的旧账号媒体。
+    internal fun mediaIdsToStop(remaining: EmbySession?): Set<String> =
+        registry.filterValues { remaining == null || !it.belongsTo(remaining) }.keys
+
+    internal fun forAccount(mediaId: String, account: EmbySession): PlaybackSession? {
+        val entry = registry[mediaId] ?: return null
+        if (!entry.belongsTo(account)) return null
+        val previous = entry.account.value.accessToken
+        if (previous == account.accessToken) return entry.playback
+
+        // 仅替换属于当前账号的凭据。外部媒体源和 CDN 自己的签名保持原样。
+        val urls = mutableMapOf<String, String>()
+        fun renew(originalUrl: String, url: String): String {
+            val parsed = url.toHttpUrlOrNull() ?: return url
+            if (parsed.queryParameter("api_key") != previous) return url
+            val renewed = parsed.newBuilder().setQueryParameter("api_key", account.accessToken).build().toString()
+            urls[originalUrl] = renewed
+            return renewed
+        }
+
+        val playback = entry.playback
+        val header = EmbyAuthInterceptor.HEADER_X_EMBY_TOKEN
+        val trusted = playback.httpHeaders[header] == previous
+        val updated = playback.copy(
+            streamUrl = if (trusted) renew(entry.original.streamUrl, playback.streamUrl) else playback.streamUrl,
+            httpHeaders = if (trusted) playback.httpHeaders + (header to account.accessToken) else playback.httpHeaders,
+            externalSubtitles = playback.externalSubtitles.mapIndexed { index, track ->
+                track.copy(url = renew(entry.original.externalSubtitles[index].url, track.url))
+            },
+        )
+        registry[mediaId] = entry.copy(playback = updated, renewedUrls = urls)
+        entry.account.value = account
+        return updated
     }
+
+    // Media3 持有起播时的 URI，重新打开流或外挂字幕时用同一份快照解析地址和请求头。
+    internal fun request(mediaId: String, url: String): MediaRequest {
+        val entry = registry[mediaId] ?: return MediaRequest(url, emptyMap())
+        val headers = entry.playback.httpHeaders
+        // HLS 清单可直接引用外站分片，不经过 OkHttp 重定向。
+        if (url != entry.original.streamUrl && EmbyAuthInterceptor.HEADER_X_EMBY_TOKEN in headers &&
+            !EmbyUrlBuilder.isRelativeOrTrustedOrigin(listOf(entry.original.streamUrl), url)
+        ) return MediaRequest(url, emptyMap())
+        return MediaRequest(entry.renewedUrls[url] ?: url, headers)
+    }
+
+    internal data class MediaRequest(val url: String, val headers: Map<String, String>)
 
     /**
      * 移除 PlaybackSession。

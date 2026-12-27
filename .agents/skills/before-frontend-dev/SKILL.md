@@ -1,6 +1,8 @@
 ---
 name: before-frontend-dev
-description: "Read the frontend development guidelines before starting your development task."
+description: "修改 Vplay 的 Compose 页面、ViewModel、导航或异步刷新前，核对状态归属和交互。"
 ---
 
-Read docs/spec/frontend/index.md and the linked rules for the affected screen. Trace its UI state, callbacks, and rendering before editing.
+先读[前端规范](../../../docs/spec/frontend/index.md)和受影响页面的相关规则。从用户操作沿回调追到状态写入和实际渲染。
+
+涉及异步更新时，区分尚未加载、确认无数据和读取失败。列出能写同一状态的任务，交换刷新与用户操作的完成顺序，确认谁有权提交结果。再检查取消、切换条目或退出后旧任务能否回写。优先复用现有状态和生命周期，避免为每个回调再加标志位。

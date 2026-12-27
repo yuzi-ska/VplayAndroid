@@ -98,6 +98,7 @@ class HomeViewModelTest {
 
 ## Review 检查单
 
+- [ ] 按[代码评审](../workflow.md#代码评审)核对结果复用、状态归属、必要防护和执行成本。
 - [ ] 分层边界未被打穿（ui 不 import data 实现/DTO）
 - [ ] Emby 接口集中在 `EmbyApi`，弹幕与更新检查走各自的客户端，UI 不拼网络参数
 - [ ] 错误路径有状态出口，无吞异常，`CancellationException` rethrow

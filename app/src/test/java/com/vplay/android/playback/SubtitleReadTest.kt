@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-07-26 12:00:00
- *
  * readAllAndNormalizeSubtitle 测试：FakeDataSource 模拟字幕流，
  * 验证「读满字节 → 编码归一化 → finally 关闭连接」的完整契约，
  * 以及读取中途异常时连接仍被关闭（异常清理回归测试）。

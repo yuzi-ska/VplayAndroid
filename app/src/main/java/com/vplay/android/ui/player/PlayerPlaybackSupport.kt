@@ -1,11 +1,3 @@
-/*
- * 创建时间：2026-11-26 16:40:00
- *
- * 播放器启动/错误分类与次级元数据辅助模块：
- * 从 PlayerViewModel 拆出无状态数据模型、错误映射、恢复时间换算、顶栏展示文案提取，
- * 以及章节与季集播放列表种子的异步拉取，让 PlayerViewModel 聚焦会话状态机与连播编排。
- */
-
 package com.vplay.android.ui.player
 
 import androidx.annotation.StringRes
@@ -27,7 +19,6 @@ import com.vplay.android.domain.repository.EmbyRepository
 import com.vplay.android.playback.EmbyMediaSourceFactory
 import com.vplay.android.playback.PlaybackSessionRegistry
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 
 private const val SUPPORT_TAG = "PlayerPlaybackSupport"
 
@@ -212,12 +203,6 @@ internal fun currentPositionForItem(
     )
 }
 
-/** 播放列表种子解析结果：item 是种子解析过程中已抓取的当前条目（非剧集时 seed 为空但 item 有效） */
-internal data class SeedResolution(
-    val seed: PlaybackPlaylistSeed?,
-    val item: BaseItem?,
-)
-
 /**
  * 播放失败类别：用户可见的那句话只按类别取 `player_error_*` 资源，一句一个原因，
  * 不出现 MIME、codec、Media3 错误码（那些进 [PlayerPlaybackError.detail] 与日志）。
@@ -342,52 +327,44 @@ internal suspend fun loadItemChapters(
     }.getOrDefault(emptyList())
 }
 
-/**
- * 按季解析播放列表种子，同时带回落取过的条目本身：
- * 非剧集（电影）时种子为 null 但条目仍返回，顶栏显示信息直接复用这次请求结果，
- * 不再为名称额外发一次 getUserItem。
- */
-internal suspend fun resolveEpisodePlaylistSeed(
-    embyRepository: EmbyRepository,
+internal suspend fun loadPlaybackItem(
+    repository: EmbyRepository,
     session: EmbySession,
     itemId: String,
-): SeedResolution {
-    return try {
-        val item = embyRepository.getUserItem(
-            session = session,
-            itemId = itemId,
-            query = mapOf(
-                "Fields" to EPISODE_PLAYLIST_FIELDS,
-                "EnableUserData" to true,
-                "EnableImageTypes" to "Primary,Thumb,Backdrop",
-            ),
-        ) ?: return SeedResolution(null, null)
-        if (item.type != "Episode") return SeedResolution(null, item)
-        val seriesId = item.seriesId ?: return SeedResolution(null, item)
-        val seasonId = item.seasonId ?: return SeedResolution(null, item)
-        val episodes = embyRepository.getShowEpisodes(
-            session = session,
-            seriesId = seriesId,
-            query = mapOf(
+): BaseItem? = runCatchingCancellable {
+    repository.getUserItem(
+        session, itemId,
+        mapOf(
+            "Fields" to "$EPISODE_PLAYLIST_FIELDS,Chapters",
+            "EnableUserData" to true,
+            "EnableImageTypes" to "Primary,Thumb,Backdrop",
+        ),
+    )
+}.onFailure {
+    Logger.w(SUPPORT_TAG, "Playback metadata unavailable: ${it.javaClass.simpleName}")
+}.getOrNull()
+
+internal suspend fun loadEpisodePlaylist(
+    repository: EmbyRepository,
+    session: EmbySession,
+    episode: BaseItem,
+): PlaybackPlaylistSeed? {
+    val seriesId = episode.seriesId ?: return null
+    val seasonId = episode.seasonId ?: return null
+    return runCatchingCancellable {
+        val episodes = repository.getShowEpisodes(
+            session, seriesId,
+            mapOf(
                 "SeasonId" to seasonId,
                 "Fields" to EPISODE_PLAYLIST_FIELDS,
                 "EnableUserData" to true,
                 "EnableImageTypes" to "Primary,Thumb,Backdrop",
             ),
         ).items
-        val seed = createPlaybackPlaylistSeed(
-            userId = session.userId,
-            currentItem = item,
-            episodes = episodes,
-        )
-        SeedResolution(seed, item)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        // 播放列表是增强功能：解析失败退化为单集播放，不阻断起播
-        Logger.w(SUPPORT_TAG, "Resolve playback playlist failed: itemId=$itemId, error=${e.javaClass.simpleName}")
-        SeedResolution(null, null)
-    }
+        createPlaybackPlaylistSeed(session.userId, episode, episodes)
+    }.onFailure {
+        Logger.w(SUPPORT_TAG, "Season playlist unavailable: ${it.javaClass.simpleName}")
+    }.getOrNull()
 }
 
 internal fun resolveResumeStartPositionMs(resumeTicks: Long?): Long? {

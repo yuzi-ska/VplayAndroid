@@ -1,6 +1,4 @@
 /*
- * 创建时间：2026-06-24 12:00:00
- *
  * 持有 ExoPlayer 和 MediaSession，管理前台播放与系统媒体控制。
  * 按 mediaId 从 PlaybackSessionRegistry 读取会话，为当前媒体绑定进度上报。
  */
@@ -32,6 +30,7 @@ import com.vplay.android.core.network.EmbyAuthInterceptor
 import com.vplay.android.core.util.runCatchingCancellable
 import com.vplay.android.domain.model.EmbySession
 import com.vplay.android.domain.model.PlaybackSession
+import com.vplay.android.domain.repository.EmbyRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,26 +51,20 @@ class PlaybackService : MediaSessionService() {
     // 协程 Scope：用于 PlaybackCoordinator 的上报协程
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    // 当前的 PlaybackCoordinator：最多一个，因为只有一个播放器
-    private var currentCoordinator: PlaybackCoordinator? = null
-    private var currentCoordinatorMediaId: String? = null
-
-    // EmbySession：主线程更新、BitmapLoader 后台线程读取，@Volatile 保证跨线程可见性
-    @Volatile
-    private var embySession: EmbySession? = null
-
-    // 当前播放的 mediaId，供动态 DataSource.Factory 查询 headers 使用
-    @Volatile
-    private var currentMediaId: String? = null
+    private lateinit var binding: PlaybackBinding
     private var pendingInitialAudioIndex: Int? = null
 
     // 监听 MediaItem 变化，用于绑定 Coordinator 和更新当前 mediaId
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (mediaItem?.mediaId != currentMediaId) {
+            if (mediaItem?.mediaId != binding.mediaId) {
                 pendingInitialAudioIndex = mediaItem?.mediaId?.let(PlaybackSessionRegistry::get)?.let(::resolveInitialPlaybackAudioIndex)
             }
-            handleMediaItemTransition(mediaItem)
+            binding.onMediaChanged(mediaItem?.mediaId)
+            if (mediaItem == null) {
+                PlaybackPlaylistRegistry.clear()
+                stopSelf()
+            }
         }
         override fun onTracksChanged(tracks: Tracks) {
             val index = pendingInitialAudioIndex ?: return
@@ -86,12 +79,10 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
-        // 使用动态 DataSource.Factory：每次打开时从 Registry 查询当前 mediaId 的 headers
         val appContainer = (application as VplayApplication).container
         val mediaSourceFactory = EmbyMediaSourceFactory.createPlaybackMediaSourceFactory(
             context = this,
             okHttpClient = appContainer.okHttpClient,
-            currentMediaIdProvider = { currentMediaId }
         )
         // HDR/HEVC 在部分机型上硬解 profile 声明不足时，允许回退到其它可用解码器（仍不转码）
         val renderersFactory = createPlaybackRenderersFactory(this)
@@ -132,6 +123,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
+        binding = PlaybackBinding(player, appContainer.embyRepository, serviceScope)
         player.addListener(playerListener)
 
         val sessionActivityIntent = PendingIntent.getActivity(
@@ -147,9 +139,9 @@ class PlaybackService : MediaSessionService() {
                 .setDataSourceFactory(
                     EmbyMediaSourceFactory.createArtworkDataSourceFactory(
                         okHttpClient = appContainer.okHttpClient,
-                        sessionProvider = { embySession },
+                        sessionProvider = { binding.account },
                         fallbackOriginAndTokenProvider = {
-                            currentMediaId?.let(PlaybackSessionRegistry::get)?.let { playback ->
+                            binding.mediaId?.let(PlaybackSessionRegistry::get)?.let { playback ->
                                 val token = playback.httpHeaders[EmbyAuthInterceptor.HEADER_X_EMBY_TOKEN].orEmpty()
                                 if (token.isNotBlank()) playback.streamUrl to token else null
                             }
@@ -163,22 +155,9 @@ class PlaybackService : MediaSessionService() {
             .setBitmapLoader(artworkBitmapLoader)
             .build()
 
-        // 持续订阅活动会话变化：切号或刷新 token 后实时更新 embySession，防止进度错报给旧账号
         serviceScope.launch {
             runCatchingCancellable {
-                appContainer.sessionRepository.observeSession().collect { latestSession ->
-                    val previous = embySession
-                    embySession = latestSession
-                    Logger.d(TAG, "EmbySession updated: userId=${latestSession?.userId}")
-                    if (latestSession == null) {
-                        releaseCurrentCoordinator()
-                    } else if (shouldRebindCoordinatorForSessionChange(previous, latestSession)) {
-                        releaseCurrentCoordinator()
-                        bindCoordinatorForCurrentMediaItem()
-                    } else {
-                        bindCoordinatorForCurrentMediaItem()
-                    }
-                }
+                appContainer.sessionRepository.observeSession().collect(binding::onAccountChanged)
             }.onFailure { e ->
                 Logger.e(TAG, "Failed to observe EmbySession", e)
             }
@@ -190,8 +169,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        // 按顺序释放
-        releaseCurrentMedia()
+        binding.onMediaChanged(null)
 
         player.removeListener(playerListener)
         mediaSession.release()
@@ -203,114 +181,63 @@ class PlaybackService : MediaSessionService() {
 
         super.onDestroy()
     }
-
-    // region 内部方法
-
-    private fun handleMediaItemTransition(mediaItem: MediaItem?) {
-        val mediaId = mediaItem?.mediaId
-        if (mediaId != currentMediaId) {
-            releaseCurrentMedia()
-        }
-        if (mediaId == null) {
-            Logger.d(TAG, "MediaItem transition: null")
-            PlaybackPlaylistRegistry.clear()
-            if (shouldStopPlaybackService(hasMediaItem = false)) {
-                stopSelf()
-            }
-            return
-        }
-
-        currentMediaId = mediaId
-        Logger.d(TAG, "MediaItem transition: mediaId=$mediaId")
-
-        bindCoordinatorForCurrentMediaItem()
-    }
-
-    private fun bindCoordinatorForCurrentMediaItem() {
-        val mediaId = currentMediaId
-
-        if (mediaId == null) {
-            Logger.d(TAG, "No current mediaId, skipping coordinator creation")
-            return
-        }
-
-        val playbackSession = PlaybackSessionRegistry.get(mediaId)
-        val session = embySession
-
-        if (!shouldBindPlaybackCoordinator(
-                currentMediaId = mediaId,
-                activeCoordinatorMediaId = currentCoordinatorMediaId,
-                hasPlaybackSession = playbackSession != null,
-                hasEmbySession = session != null
-            )
-        ) {
-            if (playbackSession == null) {
-                Logger.w(TAG, "No PlaybackSession found for mediaId=$mediaId")
-            } else if (session == null) {
-                Logger.w(TAG, "EmbySession not loaded yet, waiting for session before coordinator creation")
-            }
-            return
-        }
-
-        if (playbackSession == null) {
-            Logger.w(TAG, "No PlaybackSession found for mediaId=$mediaId")
-            return
-        }
-        if (session == null) {
-            Logger.w(TAG, "EmbySession not loaded yet, waiting for session before coordinator creation")
-            return
-        }
-
-        // 创建并启动 Coordinator
-        val appContainer = (application as VplayApplication).container
-        val coordinator = PlaybackCoordinator(
-            player = player,
-            session = playbackSession,
-            repository = appContainer.embyRepository,
-            coroutineScope = serviceScope,
-            embySession = session,
-            onPlaybackAdvanced = {
-                PlaybackSessionRegistry.recordPlaybackAdvance(mediaId, SystemClock.elapsedRealtime())
-            },
-        )
-        coordinator.start()
-        currentCoordinator = coordinator
-        currentCoordinatorMediaId = mediaId
-
-        Logger.d(TAG, "PlaybackCoordinator started for itemId=${playbackSession.itemId}")
-    }
-
-    private fun releaseCurrentCoordinator() {
-        val releasedMediaId = currentCoordinatorMediaId
-        currentCoordinator?.release(PlaybackSessionRegistry.takeStopPosition(releasedMediaId))
-        releasedMediaId?.let(PlaybackSessionRegistry::remove)
-        currentCoordinator = null
-        currentCoordinatorMediaId = null
-    }
-
-    private fun releaseCurrentMedia() {
-        releaseCurrentCoordinator()
-        // 尚未完成账号绑定的 MediaItem 也归 Service 回收，未提交的其他条目归 UI。
-        currentMediaId?.let(PlaybackSessionRegistry::remove)
-        currentMediaId = null
-    }
-
-    // endregion
 }
 
-internal fun shouldBindPlaybackCoordinator(
-    currentMediaId: String?,
-    activeCoordinatorMediaId: String?,
-    hasPlaybackSession: Boolean,
-    hasEmbySession: Boolean
-): Boolean {
-    if (currentMediaId == null) {
-        return false
+// 媒体和登录会话可以先后到达。主线程负责交接，封面和数据源线程只读当前值。
+internal class PlaybackBinding(
+    private val player: Player,
+    private val repository: EmbyRepository,
+    private val scope: CoroutineScope,
+) {
+    @Volatile
+    var mediaId: String? = null
+        private set
+    @Volatile
+    var account: EmbySession? = null
+        private set
+    private var coordinator: PlaybackCoordinator? = null
+    private var accountLoaded = false
+
+    fun onMediaChanged(next: String?) {
+        if (mediaId == next) return
+        mediaId?.let { old ->
+            coordinator?.release(PlaybackSessionRegistry.takeStopPosition(old))
+            PlaybackSessionRegistry.remove(old)
+            coordinator = null
+        }
+        mediaId = next
+        if (next != null && accountLoaded) bind(next, account)
     }
-    if (activeCoordinatorMediaId == currentMediaId) {
-        return false
+
+    fun onAccountChanged(next: EmbySession?) {
+        accountLoaded = true
+        account = next
+        mediaId?.let { bind(it, next) }
     }
-    return hasPlaybackSession && hasEmbySession
+
+    private fun bind(id: String, active: EmbySession?) {
+        val playback = active?.let { PlaybackSessionRegistry.forAccount(id, it) }
+        if (playback == null) {
+            stopForAccountChange()
+            return
+        }
+        val current = coordinator
+        if (current != null) {
+            current.updateCredentials(active)
+            return
+        }
+        val created = PlaybackCoordinator(player, playback, repository, scope, active) {
+            PlaybackSessionRegistry.recordPlaybackAdvance(id, SystemClock.elapsedRealtime())
+        }
+        coordinator = created
+        created.start()
+    }
+
+    private fun stopForAccountChange() {
+        onMediaChanged(null)
+        player.stop()
+        player.clearMediaItems()
+    }
 }
 
 internal fun resolveInitialPlaybackAudioIndex(session: PlaybackSession): Int? =
@@ -333,22 +260,7 @@ internal fun resolveBlurayAudioOverride(tracks: Tracks, embyIndex: Int): TrackSe
     return null
 }
 
-internal fun shouldStopPlaybackService(hasMediaItem: Boolean): Boolean {
-    return !hasMediaItem
-}
-
-/** 切号或凭据刷新（serverUrl / userId / accessToken 任一变化）时需重建进度上报器，避免沿用旧会话。 */
-internal fun shouldRebindCoordinatorForSessionChange(
-    previous: EmbySession?,
-    latest: EmbySession?,
-): Boolean {
-    if (previous == null || latest == null) return false
-    return previous.serverUrl != latest.serverUrl ||
-        previous.userId != latest.userId ||
-        previous.accessToken != latest.accessToken
-}
-
-/** 创建时间：2026-10-12 11:53:00。压缩媒体与图片缓存各留约四分之一堆，其余供界面/解码输入。 */
+/** 压缩媒体与图片缓存各留约四分之一堆，其余供界面/解码输入。 */
 internal fun createPlaybackLoadControl(maxHeapBytes: Long): DefaultLoadControl {
     val targetBytes = (maxHeapBytes / 4).coerceIn(8L * 1024 * 1024, 64L * 1024 * 1024).toInt()
     return DefaultLoadControl.Builder()
