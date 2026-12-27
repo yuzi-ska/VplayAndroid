@@ -156,6 +156,117 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun switchTo_usesRenewedCredentialsWhenPlaybackInfoWasInFlight() = runTest(testDispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val chapterAccounts = mutableListOf<EmbySession>()
+        val vm = viewModel(object : PlayableRepository() {
+            override suspend fun startPlayback(
+                session: EmbySession, itemId: String, mediaSourceId: String?, audioIndex: Int?, subtitleIndex: Int?,
+            ): PlaybackSession {
+                if (itemId == "b") gate.await()
+                return playbackSession(itemId).copy(httpHeaders = mapOf("X-Emby-Token" to session.accessToken))
+            }
+
+            override suspend fun getItemChapters(session: EmbySession, itemId: String): List<Chapter> {
+                chapterAccounts += session
+                return emptyList()
+            }
+        })
+        vm.load("a", null)
+        val firstId = vm.uiState.value.mediaLaunch!!.mediaId
+        consumePendingMediaLaunch(vm)
+        vm.switchTo(episodeItem("b", "Next", 1, 2))
+        val renewed = session.copy(accessToken = "renewed")
+        PlaybackSessionRegistry.forAccount(firstId, renewed)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(renewed), chapterAccounts)
+        val nextId = vm.uiState.value.mediaLaunch!!.mediaId
+        assertEquals("renewed", PlaybackSessionRegistry.get(nextId)?.httpHeaders?.get("X-Emby-Token"))
+    }
+
+    @Test
+    fun switchTo_releasedRegistrationDiscardsPendingResponse() = runTest(testDispatcher) {
+        val repo = TwoSeasonRepository()
+        val vm = viewModel(repo)
+        vm.load("e-1", null)
+        val firstId = vm.uiState.value.mediaLaunch!!.mediaId
+        consumePendingMediaLaunch(vm)
+        repo.playbackGate = CompletableDeferred()
+        vm.playNext()
+        PlaybackSessionRegistry.remove(firstId)
+        repo.playbackGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("e-1", vm.uiState.value.currentItemId)
+        assertNull(vm.uiState.value.mediaLaunch)
+        assertFalse(vm.uiState.value.isLoading)
+    }
+
+    @Test
+    fun lateControllerTransition_preservesNewLaunchAndCredentialSubscription() = runTest(testDispatcher) {
+        val vm = viewModel(TwoSeasonRepository())
+        vm.load("e-1", null)
+        val first = vm.uiState.value.mediaLaunch!!
+        consumePendingMediaLaunch(vm)
+        vm.playNext()
+        val second = vm.uiState.value.mediaLaunch!!
+        vm.onMediaItemTransition(first.mediaId)
+        assertEquals("e-2", vm.uiState.value.currentItemId)
+        vm.onMediaItemTransition(second.mediaId)
+        consumePendingMediaLaunch(vm)
+        vm.onMediaItemTransition(first.mediaId)
+        assertEquals("第二集", vm.uiState.value.currentItemName)
+        val renewed = session.copy(accessToken = "renewed")
+        PlaybackSessionRegistry.forAccount(second.mediaId, renewed)
+        assertEquals(renewed, vm.uiState.value.session)
+    }
+
+    @Test
+    fun directEpisode_usesSeasonTitleBeforeRequestingDisplayInfo() = runTest(testDispatcher) {
+        var itemRequests = 0
+        val vm = viewModel(object : PlayableRepository() {
+            override suspend fun getUserItem(session: EmbySession, itemId: String, query: Map<String, Any?>): BaseItem {
+                itemRequests++
+                return episodeItem(itemId, "", 1, 1)
+            }
+
+            override suspend fun getShowEpisodes(session: EmbySession, seriesId: String, query: Map<String, Any?>) =
+                ItemsPage(listOf(episodeItem("one", "Pilot", 1, 1), episodeItem("two", "Second", 1, 2)), 2)
+        })
+        vm.load("one", null)
+        advanceUntilIdle()
+        assertEquals("Pilot", vm.uiState.value.currentItemName)
+        assertEquals(1, itemRequests)
+    }
+
+    @Test
+    fun directEpisode_missingSeasonAndTitle_fallsBackOnceWithLatestAccount() = runTest(testDispatcher) {
+        val season = CompletableDeferred<ItemsPage<BaseItem>>()
+        val titleAccounts = mutableListOf<EmbySession>()
+        val vm = viewModel(object : PlayableRepository() {
+            override suspend fun getUserItem(session: EmbySession, itemId: String, query: Map<String, Any?>): BaseItem {
+                if (query["Fields"] == DISPLAY_INFO_FIELDS) {
+                    titleAccounts += session
+                    return episodeItem(itemId, "Pilot", 1, 1)
+                }
+                return episodeItem(itemId, "", 1, 1).copy(chapters = listOf(Chapter(100L, chapterIndex = 0)))
+            }
+
+            override suspend fun getShowEpisodes(session: EmbySession, seriesId: String, query: Map<String, Any?>) =
+                season.await()
+        })
+        vm.load("one", null)
+        assertEquals(1, vm.uiState.value.chapters.size)
+        assertTrue(titleAccounts.isEmpty())
+        val renewed = session.copy(accessToken = "renewed")
+        PlaybackSessionRegistry.forAccount(vm.uiState.value.mediaLaunch!!.mediaId, renewed)
+        season.completeExceptionally(IOException("season unavailable"))
+        advanceUntilIdle()
+        assertEquals(listOf(renewed), titleAccounts)
+        assertEquals("Pilot", vm.uiState.value.currentItemName)
+    }
+
+    @Test
     fun controllerTransition_discardsPendingMetadataOfPreviousItem() = runTest(testDispatcher) {
         val pending = CompletableDeferred<BaseItem>()
         val vm = viewModel(object : PlayableRepository() {

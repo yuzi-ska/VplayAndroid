@@ -110,7 +110,7 @@
 - Emby API 与弹幕一样，取消覆盖等待响应头、读体与解码，Response.use 在回调线程关闭响应，不把裸 Response 交回协程。
 - 人员页并行任务放在 coroutineScope 内，作用域外处理业务失败并传播 CancellationException；重载取消旧任务。
 - 每轮播放在首次 READY 且实际播放时发送 Start。片尾发送一次 Stop 并停止心跳，保留监听器供原地重播。重播 Start 必须等上一轮 Stop 请求结束。Progress 和 Stop 等待本轮 Start。切换媒体或销毁时解除监听，已结束的轮次不重复上报。
-- `PlaybackBinding` 等待媒体与活动账号，按服务器和用户核对注册项。首次读取尚未完成时等待，确认无会话或账号不符时停止并回收旧媒体。同账号换令牌时，同步更新上报、预览与已有的 Emby 认证头。媒体源固定使用自己的注册键，每次打开视频、外挂字幕或发起 ISO Range 请求时，用同一份快照解析原始地址和请求头。只替换原先属于此账号的查询凭据，保留外链和第三方签名，不重建在途连接。HLS 清单直接引用的外站分片也不得继承 Emby 请求头。
+- `PlaybackBinding` 等待媒体与活动账号，按服务器和用户核对注册项。首次读取尚未完成时等待，确认无会话或账号不符时停止并回收旧媒体。同账号换令牌时，同步更新上报、预览与已有的 Emby 认证头。媒体源固定使用自己的注册键，每次打开视频、外挂字幕或发起 ISO Range 请求时，用同一份快照解析原始地址和请求头。只替换原先属于此账号的查询凭据，保留外链和第三方签名，不重建在途连接。HLS 子列表和分片同样按当前账号的配置地址与有效内网映射校验。每次打开时只替换该播放实例使用过的令牌。对外站和 HTTPS 降级请求移除 Emby 认证头及复制的登录凭据，保留独立签名。用 `PlaybackServiceCoordinatorBindingTest` 覆盖连续换令牌、撤销映射及其他配置项的同源映射。
 - 每次起播或通过 PlaybackInfo 重建时分配新的 MediaItem 注册键。同条目、同片源重建时，Service 也释放旧协调器并开始新会话。停止位置与实际播放推进按注册键关联。Service 回收已接管的媒体，UI 回收未提交的起播指令。通过 `replaceMediaItem` 刷新元数据时沿用原键。
 - FavoriteStateChanges 仅在服务器确认收藏写入后递增；收藏页可见时消费版本，刷新在途的版本不得丢弃。无需后台订阅或轮询。
 - 回归入口：EmbyNetworkSafetyTest、PersonViewModelTest、PlaybackCoordinatorTest、StateRecoveryRegressionTest。

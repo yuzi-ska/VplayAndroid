@@ -6,6 +6,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import com.vplay.android.core.network.EmbyAuthInterceptor
 import com.vplay.android.core.network.OkHttpFactory
+import com.vplay.android.core.network.ServerAddressRegistry
 import com.vplay.android.domain.model.EmbySession
 import com.vplay.android.domain.model.PlayMethod
 import com.vplay.android.domain.model.PlaybackReport
@@ -66,7 +67,10 @@ class PlaybackServiceCoordinatorBindingTest {
         }
     } as Player
 
-    @After fun reset() = PlaybackSessionRegistry.clear()
+    @After fun reset() {
+        PlaybackSessionRegistry.clear()
+        ServerAddressRegistry.clear()
+    }
 
     @Test
     fun mediaFirst_refreshKeepsBindingAndUsesNewCredentials() = runTest {
@@ -106,7 +110,8 @@ class PlaybackServiceCoordinatorBindingTest {
             )
             for (token in listOf("second-token", "third-token")) {
                 PlaybackSessionRegistry.forAccount("key", owner.copy(accessToken = token))
-                for (uri in listOf(Uri.parse(video), SubtitleEncoding.encodeSubtitleUri(subtitle))) {
+                val child = server.url("/child.m3u8?api_key=first-token&signature=keep")
+                for (uri in listOf(Uri.parse(video), Uri.parse(child.toString()), SubtitleEncoding.encodeSubtitleUri(subtitle))) {
                     server.enqueue(MockResponse().setBody("sample"))
                     val source = factory.createDataSource()
                     try {
@@ -121,6 +126,41 @@ class PlaybackServiceCoordinatorBindingTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun hlsChild_usesOnlyMappingsOfTheActiveServer() {
+        val lan = "https://lan.example.com"
+        ServerAddressRegistry.update(first.serverUrl, lan)
+        PlaybackSessionRegistry.put("key", media.copy(streamUrl = "$lan/master.m3u8"), first)
+        val segment = "${first.serverUrl}/segment.ts"
+        assertEquals(first.accessToken, PlaybackSessionRegistry.request("key", segment).headers[header])
+        ServerAddressRegistry.remove(first.serverUrl)
+        ServerAddressRegistry.update("${first.serverUrl}/other", lan)
+        assertEquals(first.accessToken, PlaybackSessionRegistry.request("key", segment).headers[header])
+        assertTrue(PlaybackSessionRegistry.request("key", "$lan/segment.ts").headers.isEmpty())
+        assertTrue(PlaybackSessionRegistry.request("key", "$lan/master.m3u8").headers.isEmpty())
+        assertTrue(PlaybackSessionRegistry.request("key", "http://lan.example.com/clip.ts").headers.isEmpty())
+    }
+
+    @Test
+    fun hlsChildren_renewOnlyAccountKeysAcrossMultiplePlaylists() {
+        val master = "${first.serverUrl}/master.m3u8?api_key=first-token"
+        PlaybackSessionRegistry.put("key", media.copy(streamUrl = master), first)
+        PlaybackSessionRegistry.forAccount("key", first.copy(accessToken = "second-token"))
+        PlaybackSessionRegistry.forAccount("key", first.copy(accessToken = "renewed"))
+        for (old in listOf("first-token", "second-token")) {
+            val child = "${first.serverUrl}/child.m3u8?api_key=$old"
+            val request = PlaybackSessionRegistry.request("key", child)
+            assertEquals("renewed", request.headers[header])
+            assertEquals("${first.serverUrl}/child.m3u8?api_key=renewed", request.url)
+        }
+        val signed = "${first.serverUrl}/segment.ts?api_key=cdn&signature=keep"
+        assertEquals(signed, PlaybackSessionRegistry.request("key", signed).url)
+        val foreign = "https://cdn.example.com/clip.ts?signature=keep"
+        val external = PlaybackSessionRegistry.request("key", "$foreign&api_key=first-token&api_key=cdn")
+        assertTrue(external.headers.isEmpty())
+        assertEquals("$foreign&api_key=cdn", external.url)
     }
 
     @Test

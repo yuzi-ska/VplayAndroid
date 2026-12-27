@@ -17,6 +17,7 @@ package com.vplay.android.data.emby
 
 import com.vplay.android.core.network.EmbyImageUrlBuilder
 import com.vplay.android.core.util.UrlUtil
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 object EmbyUrlBuilder {
@@ -214,6 +215,25 @@ object EmbyUrlBuilder {
         } else {
             "$normalizedServerUrl/$playbackUrl"
         }
+    }
+
+    /** 仅处理本次播放使用过的 Emby 凭据，保留媒体服务自己的签名参数。 */
+    internal fun resolvePlaybackCredentials(
+        url: HttpUrl,
+        token: String,
+        previousTokens: Set<String>,
+        trusted: Boolean,
+    ): String? {
+        val keys = url.queryParameterValues("api_key")
+        if (keys.none { it in previousTokens || (!trusted && it == token) }) return null
+        val builder = url.newBuilder().removeAllQueryParameters("api_key")
+        for (key in keys) {
+            when {
+                key != token && key !in previousTokens -> builder.addQueryParameter("api_key", key)
+                trusted -> builder.addQueryParameter("api_key", token)
+            }
+        }
+        return builder.build().toString()
     }
 
     internal fun isRelativeOrTrustedOrigin(trustedBases: List<String>, playbackUrl: String): Boolean {

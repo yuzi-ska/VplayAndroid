@@ -74,7 +74,7 @@ class DataStoreHomeBadgeStore(private val context: Context) : HomeBadgeStore {
 | `danmaku_preferences` | 开关变化或滑块松手时保存 | 保存弹幕样式和开关，修改服务地址保留样式 |
 | `last_update_check_ms` | 自动检查前在同一次 `edit` 中检查并记录时间 | 首次、间隔满 24 小时或系统时间回拨时允许自动检查。手动检查不受限制 |
 
-> **必须** 设置页用 `settingsSnapshot()`，首页用 `homeSources()`，起播用 `playbackPreferences()`。每次从同一份 Preferences 解析对应字段，保留旧版来源键兼容。首页和起播偏好不解密弹幕服务凭据。片尾连播决策仍读取最新开关。刷新返回时不要覆盖用户刚保存的取色和服务配置。
+> **必须** 设置页用 `settingsSnapshot()`，首页用 `homeSources()`，起播用 `playbackPreferences()`。每次从同一份 Preferences 解析对应字段，保留旧版来源键兼容。首页和起播偏好不解密弹幕服务凭据。片尾连播决策仍读取最新开关。设置刷新按字段合并。保留读取期间的编辑以及开始读取时尚未写完的选择，其余字段仍从快照更新。用 `SettingsViewModelTest` 分别延迟读取和保存，覆盖手动恢复默认值、首页来源、字幕、缓存上限和弹幕。
 
 > **必须** 用 `ServiceSettingsTest` 覆盖重开、清空、加密失败、旧配置兼容和检查间隔，用 `SettingsViewModelTest` 核对设置页回显和切换地址时清空授权。新增设置时同步登记键、默认值和失败行为。
 

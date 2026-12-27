@@ -24,6 +24,7 @@ import com.vplay.android.domain.model.View
 import com.vplay.android.domain.query.filterDisplayableLibraries
 import com.vplay.android.domain.repository.EmbyRepository
 import com.vplay.android.domain.repository.SessionRepository
+import kotlin.reflect.KProperty1
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,11 +41,14 @@ enum class HomeSourceKind {
 }
 
 /** 三处筛选的唯一读取映射：Screen 回显与 ViewModel 内部共用，避免两份 when 漂移 */
-internal fun SettingsUiState.sourceViewIds(kind: HomeSourceKind): List<String> = when (kind) {
-    HomeSourceKind.FeaturedCarousel -> featuredSourceViewIds
-    HomeSourceKind.ContinueWatching -> continueWatchingViewIds
-    HomeSourceKind.LatestMedia -> latestMediaViewIds
-}
+private val HomeSourceKind.field: KProperty1<SettingsUiState, List<String>>
+    get() = when (this) {
+        HomeSourceKind.FeaturedCarousel -> SettingsUiState::featuredSourceViewIds
+        HomeSourceKind.ContinueWatching -> SettingsUiState::continueWatchingViewIds
+        HomeSourceKind.LatestMedia -> SettingsUiState::latestMediaViewIds
+    }
+
+internal fun SettingsUiState.sourceViewIds(kind: HomeSourceKind): List<String> = kind.field.get(this)
 
 private fun SettingsUiState.withSourceViewIds(kind: HomeSourceKind, viewIds: List<String>): SettingsUiState =
     when (kind) {
@@ -86,7 +90,10 @@ class SettingsViewModel(
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
     private var refreshJob: Job? = null
-    private var serviceRevision = 0L
+    // 本地快照读取期间只保护实际编辑过的字段，包括改回原值的操作。
+    private var editedDuringRead: MutableSet<KProperty1<SettingsUiState, *>>? = null
+    // 同一项可能连续写入多次，每笔完成时只移除一次。
+    private val pendingWrites = mutableListOf<KProperty1<SettingsUiState, *>>()
     private var monetColorRequestGeneration = 0L
 
     init {
@@ -99,33 +106,33 @@ class SettingsViewModel(
             // 本地数据（缓存统计/DataStore）毫秒级返回，先行落屏；
             // 媒体库列表要走网络，放后面单独更新，不许把本地展示阻塞在网络超时上
             runCatchingCancellable {
-                val revision = serviceRevision
-                val colorRevision = monetColorRequestGeneration
+                val edited = pendingWrites.toMutableSet()
+                editedDuringRead = edited
                 val imageBytes = imageCacheManager.sizeBytes()
                 val dataStats = contentCache.stats()
                 val settings = settingsStore.settingsSnapshot()
                 _uiState.update { state ->
+                    fun <T> merge(field: KProperty1<SettingsUiState, T>, stored: T): T =
+                        if (field in edited) field.get(state) else stored
+
                     state.copy(
-                        imageCacheBytes = imageBytes,
-                        dataCacheBytes = dataStats.sizeBytes,
-                        imageCacheLimitBytes = settings.imageCacheLimitBytes,
-                        dataCacheLimitBytes = settings.dataCacheLimitBytes,
-                        preferredSubtitleLanguage = settings.playback.preferredSubtitleLanguage,
-                        monetColorEnabled = if (colorRevision == monetColorRequestGeneration) {
-                            settings.monetColorEnabled
-                        } else state.monetColorEnabled,
-                        featuredSourceViewIds = settings.sources.featuredViewIds,
-                        continueWatchingViewIds = settings.sources.continueWatchingViewIds,
-                        latestMediaViewIds = settings.sources.latestMediaViewIds,
-                        danmakuPreferences = settings.playback.danmakuPreferences,
-                        danmakuService = if (revision == serviceRevision) {
-                            settings.danmakuService ?: state.danmakuService
-                        } else state.danmakuService,
+                        imageCacheBytes = merge(SettingsUiState::imageCacheBytes, imageBytes),
+                        dataCacheBytes = merge(SettingsUiState::dataCacheBytes, dataStats.sizeBytes),
+                        imageCacheLimitBytes = merge(SettingsUiState::imageCacheLimitBytes, settings.imageCacheLimitBytes),
+                        dataCacheLimitBytes = merge(SettingsUiState::dataCacheLimitBytes, settings.dataCacheLimitBytes),
+                        preferredSubtitleLanguage = merge(SettingsUiState::preferredSubtitleLanguage, settings.playback.preferredSubtitleLanguage),
+                        monetColorEnabled = merge(SettingsUiState::monetColorEnabled, settings.monetColorEnabled),
+                        featuredSourceViewIds = merge(SettingsUiState::featuredSourceViewIds, settings.sources.featuredViewIds),
+                        continueWatchingViewIds = merge(SettingsUiState::continueWatchingViewIds, settings.sources.continueWatchingViewIds),
+                        latestMediaViewIds = merge(SettingsUiState::latestMediaViewIds, settings.sources.latestMediaViewIds),
+                        danmakuPreferences = merge(SettingsUiState::danmakuPreferences, settings.playback.danmakuPreferences),
+                        danmakuService = merge(SettingsUiState::danmakuService, settings.danmakuService ?: state.danmakuService),
                     )
                 }
             }.onFailure { e ->
                 Logger.w(TAG, "Refresh local settings failed", e)
             }
+            editedDuringRead = null
             // null=网络失败：保留上一次成功加载的列表，瞬时抖动不清空精选来源 sheet
             loadLibraryViews()?.let { views ->
                 _uiState.update { it.copy(libraryViews = views) }
@@ -142,6 +149,8 @@ class SettingsViewModel(
                 imageCacheManager.clear()
                 val imageBytes = imageCacheManager.sizeBytes()
                 val dataStats = contentCache.stats()
+                editedDuringRead?.add(SettingsUiState::imageCacheBytes)
+                editedDuringRead?.add(SettingsUiState::dataCacheBytes)
                 _uiState.update { state ->
                     state.copy(
                         isClearingCache = false,
@@ -162,34 +171,16 @@ class SettingsViewModel(
     }
 
     fun setImageCacheLimit(bytes: Long) {
-        viewModelScope.launch {
-            runCatchingCancellable {
-                settingsStore.setImageCacheLimitBytes(bytes)
-                _uiState.update { it.copy(imageCacheLimitBytes = bytes) }
-            }.onFailure { e ->
-                _uiState.update {
-                    it.copy(
-                        message = authoredMessageOrFallback(e.message, "保存设置失败，请重试"),
-                        messageDetail = errorDetail(e),
-                    )
-                }
-            }
+        saveSetting(SettingsUiState::imageCacheLimitBytes) {
+            settingsStore.setImageCacheLimitBytes(bytes)
+            _uiState.update { it.copy(imageCacheLimitBytes = bytes) }
         }
     }
 
     fun setDataCacheLimit(bytes: Long) {
-        viewModelScope.launch {
-            runCatchingCancellable {
-                settingsStore.setDataCacheLimitBytes(bytes)
-                _uiState.update { it.copy(dataCacheLimitBytes = bytes) }
-            }.onFailure { e ->
-                _uiState.update {
-                    it.copy(
-                        message = authoredMessageOrFallback(e.message, "保存设置失败，请重试"),
-                        messageDetail = errorDetail(e),
-                    )
-                }
-            }
+        saveSetting(SettingsUiState::dataCacheLimitBytes) {
+            settingsStore.setDataCacheLimitBytes(bytes)
+            _uiState.update { it.copy(dataCacheLimitBytes = bytes) }
         }
     }
 
@@ -197,37 +188,42 @@ class SettingsViewModel(
         val previous = _uiState.value.monetColorEnabled
         val generation = ++monetColorRequestGeneration
         _uiState.update { it.copy(monetColorEnabled = enabled) }
-        viewModelScope.launch {
-            runCatchingCancellable {
-                settingsStore.setMonetColorEnabled(enabled)
-            }.onFailure { e ->
-                Logger.w(TAG, "Save monetColorEnabled=$enabled failed", e)
-                if (generation == monetColorRequestGeneration) {
-                    _uiState.update {
-                        it.copy(
-                            monetColorEnabled = previous,
-                            message = authoredMessageOrFallback(e.message, "保存设置失败，请重试"),
-                            messageDetail = errorDetail(e),
-                        )
-                    }
-                }
-            }
+        saveSetting(SettingsUiState::monetColorEnabled, onFailure = { state ->
+            if (generation == monetColorRequestGeneration) state.copy(monetColorEnabled = previous) else null
+        }) {
+            settingsStore.setMonetColorEnabled(enabled)
         }
     }
 
     fun setPreferredSubtitleLanguage(code: String) {
+        val normalized = PreferredSubtitleLanguage.fromCode(code).code
+        saveSetting(SettingsUiState::preferredSubtitleLanguage) {
+            settingsStore.setPreferredSubtitleLanguage(normalized)
+            _uiState.update { it.copy(preferredSubtitleLanguage = normalized) }
+        }
+    }
+
+    private fun saveSetting(
+        field: KProperty1<SettingsUiState, *>,
+        onFailure: (SettingsUiState) -> SettingsUiState? = { it },
+        write: suspend () -> Unit,
+    ) {
+        editedDuringRead?.add(field)
+        pendingWrites.add(field)
         viewModelScope.launch {
-            runCatchingCancellable {
-                val normalized = PreferredSubtitleLanguage.fromCode(code).code
-                settingsStore.setPreferredSubtitleLanguage(normalized)
-                _uiState.update { it.copy(preferredSubtitleLanguage = normalized) }
-            }.onFailure { e ->
-                _uiState.update {
-                    it.copy(
+            try {
+                write()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    onFailure(state)?.copy(
                         message = authoredMessageOrFallback(e.message, "保存设置失败，请重试"),
                         messageDetail = errorDetail(e),
-                    )
+                    ) ?: state
                 }
+            } finally {
+                pendingWrites.remove(field)
             }
         }
     }
@@ -282,7 +278,7 @@ class SettingsViewModel(
         _uiState.update { it.copy(savingDanmakuService = true) }
         viewModelScope.launch {
             val saved = runCatchingCancellable { settingsStore.setDanmakuService(service) }.isSuccess
-            serviceRevision++
+            if (saved) editedDuringRead?.add(SettingsUiState::danmakuService)
             _uiState.update { state ->
                 state.copy(
                     savingDanmakuService = false,
@@ -305,41 +301,21 @@ class SettingsViewModel(
 
     /** 滑块拖动中只改界面状态；渲染侧在下次进入播放器时读取 */
     fun previewDanmakuPreferences(preferences: DanmakuPreferences) {
+        editedDuringRead?.add(SettingsUiState::danmakuPreferences)
         _uiState.update { it.copy(danmakuPreferences = clampDanmakuPreferences(preferences)) }
     }
 
     /** 松手落盘：先同步更新 UI 再异步写盘，失败弹一次性提示 */
     fun commitDanmakuPreferences() {
         val preferences = _uiState.value.danmakuPreferences
-        viewModelScope.launch {
-            runCatchingCancellable {
-                settingsStore.setDanmakuPreferences(preferences)
-            }.onFailure { e ->
-                _uiState.update {
-                    it.copy(
-                        message = authoredMessageOrFallback(e.message, "保存设置失败，请重试"),
-                        messageDetail = errorDetail(e),
-                    )
-                }
-            }
+        saveSetting(SettingsUiState::danmakuPreferences) {
+            settingsStore.setDanmakuPreferences(preferences)
         }
     }
 
-    // 先同步更新 UI 再异步落盘：落盘失败弹一次性提示，下次 refresh() 会用磁盘真值纠正显示
     private fun persistHomeSourceIds(kind: HomeSourceKind, next: List<String>) {
         _uiState.update { it.withSourceViewIds(kind, next) }
-        viewModelScope.launch {
-            runCatchingCancellable {
-                writeSourceViewIds(kind, next)
-            }.onFailure { e ->
-                _uiState.update {
-                    it.copy(
-                        message = authoredMessageOrFallback(e.message, "保存设置失败，请重试"),
-                        messageDetail = errorDetail(e),
-                    )
-                }
-            }
-        }
+        saveSetting(kind.field) { writeSourceViewIds(kind, next) }
     }
 
     private suspend fun writeSourceViewIds(kind: HomeSourceKind, viewIds: List<String>) {

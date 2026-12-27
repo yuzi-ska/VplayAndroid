@@ -43,7 +43,13 @@ data class PlayerMediaLaunch(
     val autoPlay: Boolean = true,
 ) {
     // 同条目、同片源重建时，旧 MediaItem 和待启动会话必须拥有不同的注册键。
-    val mediaId: String = "$itemId|vplay:$token"
+    val mediaId: String = "$itemId$LAUNCH_SEPARATOR$token"
+
+    companion object {
+        private const val LAUNCH_SEPARATOR = "|vplay:"
+
+        internal fun isLaunchId(mediaId: String) = LAUNCH_SEPARATOR in mediaId
+    }
 }
 
 internal enum class PlaybackToggleAction {

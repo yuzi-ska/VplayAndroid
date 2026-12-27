@@ -179,6 +179,41 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun refresh_mergesUntouchedFieldsWithoutUndoingConcurrentEdits() = runTest(testDispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeSettingsStore(readGate = gate, dataLimit = 50L * MB)
+        val vm = createViewModel(settingsStore = store)
+        vm.setPreferredSubtitleLanguage("en")
+        vm.setDanmakuEnabled(false)
+        vm.setImageCacheLimit(250L * MB)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        assertEquals("en", state.preferredSubtitleLanguage)
+        assertFalse(state.danmakuPreferences.enabled)
+        assertEquals(250L * MB, state.imageCacheLimitBytes)
+        assertEquals(50L * MB, state.dataCacheLimitBytes)
+    }
+
+    @Test
+    fun refresh_preservesExplicitResetEvenWhenItMatchesTheInitialUiValue() = runTest(testDispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeSettingsStore(
+            readGate = gate,
+            preferredSubtitle = "zh-Hans",
+            initialSelections = mapOf(HomeSourceKind.LatestMedia to listOf("a")),
+        )
+        val vm = createViewModel(settingsStore = store)
+        vm.setPreferredSubtitleLanguage("en")
+        vm.setPreferredSubtitleLanguage("")
+        vm.clearHomeSourceViews(HomeSourceKind.LatestMedia)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("", vm.uiState.value.preferredSubtitleLanguage)
+        assertTrue(vm.uiState.value.latestMediaViewIds.isEmpty())
+    }
+
+    @Test
     fun refresh_doesNotUndoSavedMonetChange() = runTest(testDispatcher) {
         val gate = CompletableDeferred<Unit>()
         val store = FakeSettingsStore(readGate = gate)
@@ -351,6 +386,21 @@ class SettingsViewModelTest {
             assertEquals(listOf("c"), viewModel.uiState.value.sourceViewIds(kind))
             assertEquals(listOf("c"), settingsStore.sourceViewIds(kind))
         }
+    }
+
+    @Test
+    fun refresh_startedDuringSave_keepsPendingHomeSourceChoice() = runTest(testDispatcher) {
+        val kind = HomeSourceKind.ContinueWatching
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeSettingsStore(initialSelections = mapOf(kind to listOf("a", "b")))
+        val vm = createViewModel(settingsStore = store)
+        store.writeGates[kind] = gate
+        vm.toggleHomeSourceView(kind, "a")
+        vm.refresh()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("b"), store.sourceViewIds(kind))
+        assertEquals(listOf("b"), vm.uiState.value.sourceViewIds(kind))
     }
 
     @Test

@@ -382,10 +382,7 @@ fun PlayerScreen(
             }
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                mediaItem?.let {
-                    val nextItemId = EmbyMediaSourceFactory.itemIdOfMediaId(it.mediaId)
-                    viewModel.onMediaItemTransition(nextItemId)
-                }
+                mediaItem?.let { viewModel.onMediaItemTransition(it.mediaId) }
             }
 
             override fun onPlayerError(error: PlaybackException) {

@@ -93,7 +93,7 @@ flowchart TD
     settings -->|保护弹幕地址和授权| android
 ```
 
-- **设置读取**　设置页、首页和播放器分别读取所需偏好。设置页刷新保留期间用户新选的取色开关和已保存的弹幕服务。
+- **设置读取**　设置页、首页和播放器分别读取所需偏好。设置页按字段合并快照，保留刷新期间的编辑和仍在保存的选择。
 - **搜索**　`SearchViewModel` 共享一次会话读取，按账号聚合快照。输入框保留原文，本地打分和远程参数共用 `SearchTerm` 的标准化文本。取消查询不会取消会话读取。
 - **详情快照**　先保存基础详情。演员或相似内容变化后从最新页面状态补写，避免重复序列化和覆盖用户操作。
 - **地址映射**　启动、网络变化或会话激活时，`AppContainer` 调度 `ServerAddressResolver` 探测内网地址。`ServerAddressRegistry` 只接受最新一轮探测结果。清除当前会话时取消探测并清空映射。
@@ -127,6 +127,7 @@ flowchart TD
     service --> binding["PlaybackBinding"]
     binding -->|更新同账号凭据| registry["PlaybackSessionRegistry"]
     registry -->|按注册键同步预览凭据| state
+    registry -->|检查 HLS 请求的可信地址| mappings["ServerAddressRegistry"]
     accounts["SessionRepository"] -->|活动账号| binding
     binding -->|按媒体和账号绑定| progress["PlaybackCoordinator"]
     progress -->|上报播放状态| repo
@@ -201,9 +202,9 @@ flowchart TD
 
 1. **进入播放器**　详情页把媒体源、音轨和字幕选择绑定到目标条目。导航创建播放器时通过 `PendingPlaybackOptions` 取出匹配的预选。
 2. **准备会话**　`PlayerViewModel.load` 获取会话成功后清除预选，失败时保留给当前条目重试。`EmbyRepositoryImpl.startPlayback` 请求播放信息，允许直放和直接串流，关闭转码。它为流和外挂字幕共用一次内网地址映射，构造 `PlaybackSession`。外链媒体源不附加 Emby 认证头。
-3. **交接媒体**　`registerMediaLaunch` 按本次启动的 `mediaId` 登记会话。`PlayerScreen` 中的 `PlaybackMediaEffects` 核对指令 token，通过 `EmbyMediaSourceFactory` 构造媒体项，交给 MediaController。缺少标题时一次请求当前条目及章节，失败时分别补取。先更新本集信息，再加载同季列表。整季加载失败时保留本集信息。
+3. **交接媒体**　`registerMediaLaunch` 按本次启动的 `mediaId` 登记会话。`PlayerScreen` 中的 `PlaybackMediaEffects` 核对指令 token，通过 `EmbyMediaSourceFactory` 构造媒体项，交给 MediaController。缺少标题时一次请求当前条目及章节，失败时分别补取。先更新本集信息，再加载同季列表。本集缺标题时先复用同季列表，仍缺失才单独查询。加载列表失败时保留本集信息和章节。
 4. **播放和渲染**　`PlaybackService` 持有 ExoPlayer 和 MediaSession。视频由 PlayerView 显示，Compose 负责全屏和悬停播控。`PlayerScreen` 按播放状态、窗口、手动方向与防误触锁计算方向。`MainActivity` 忽略退出后或与当前片尾状态不符的请求。字幕选轨、读取和 Cue 渲染分别见[字幕规范](../spec/frontend/subtitle-guidelines.md)。
-5. **上报和退出**　`PlaybackBinding` 收到媒体和账号后校验归属，同账号刷新凭据不打断上报。每个加载器绑定自己的媒体注册键，重开流、外挂字幕和 ISO 区间请求时同时解析地址和认证头。预览索引和图片跟随当前注册键的凭据更新。账号不符或注销时停播并回收旧媒体。`PlaybackCoordinator` 按播放轮次上报，片尾停止心跳，原地重播时等待前一次停止请求结束再上报开始。切集前记录旧媒体位置。退出时取消待启动指令，释放会话并恢复当前屏幕的方向策略。
+5. **上报和退出**　`PlaybackBinding` 收到媒体和账号后校验归属，同账号刷新凭据不打断上报。每个加载器绑定自己的媒体注册键，在打开视频、HLS 子列表和分片、外挂字幕或 ISO 区间时，按当前服务器与有效映射解析地址和认证头。预览索引和图片跟随当前注册键的凭据更新。账号不符或注销时停播并回收旧媒体。`PlaybackCoordinator` 按播放轮次上报，片尾停止心跳，原地重播时等待前一次停止请求结束再上报开始。切集前记录旧媒体位置。退出时取消待启动指令，释放会话并恢复当前屏幕的方向策略。
 
 ```mermaid
 flowchart TD
@@ -217,6 +218,7 @@ flowchart TD
     launch -->|异步补齐| metadata["当前条目信息与章节"]
     metadata -->|更新标题和封面| item
     metadata -->|需要同季列表时| episodes["加载剧集列表，失败保留当前集"]
+    episodes -->|复用标题，仍缺失才补查| item
     connection["rememberPlaybackConnection"] --> controller["MediaController"]
     item -->|设置媒体并准备播放| controller
     screen["PlayerScreen"] -->|播放或片尾、窗口状态与方向控制| direction["MainActivity<br/>播放页方向请求"]
@@ -228,7 +230,8 @@ flowchart TD
     controller -->|事件与前台采样| snapshot["进度、跳过标记和恢复位置"]
     service --> binding["PlaybackBinding"]
     binding -->|核对账号和媒体| registry
-    registry -->|按注册键更新预览凭据| preview["PlayerViewModel 与拖动预览"]
+    registry -->|按注册键更新凭据| preview["PlayerViewModel 切集与拖动预览"]
+    controller -->|传递完整媒体注册键| preview
     binding -->|绑定与释放| progress["PlaybackCoordinator"]
     progress -->|开始、进度、停止| report["EmbyRepository"]
     report -->|上报| emby
@@ -266,8 +269,9 @@ flowchart TD
 | 更新检查、下载和安装提示 | ReleaseUpdateViewModel | 登录页或主导航页显示。下载任务跟随应用根界面的 ViewModel，关闭弹窗取消未完成下载 |
 | 搜索词、候选和请求 | SearchViewModel | 输入变化取消旧请求，页面销毁时释放会话读取任务 |
 | 详情页预选 | PendingPlaybackOptions、PlayerViewModel | 导航按目标条目一次性交接，获取播放会话成功或退出后清除 |
+| 设置刷新 | SettingsViewModel | 本地读取期间记录编辑字段，快照只更新未编辑的字段 |
 | 章节、标题、同季列表 | PlayerViewModel | 切集成功、控制器切换条目或退出时取消旧任务。切集失败和同条目刷新保留原任务 |
-| 播放条目、起播指令、错误 | PlayerViewModel | 随播放页面管理，切集时核对目标条目和请求代次 |
+| 播放条目、起播指令、错误 | PlayerViewModel | 随播放页面管理，切集时核对目标条目、请求代次及原会话，忽略旧播放实例的过渡通知 |
 | 账号与媒体绑定 | PlaybackBinding | 等待首次账号读取。同账号更新凭据，切号和注销释放旧媒体。导航层只停止已捕获的旧注册键 |
 | 上报轮次 | PlaybackCoordinator | 片尾停止当前轮次，重播开启新轮次。换媒体或释放时移除监听器 |
 | 页面进度 | rememberPlayerPlaybackSnapshot | 播控、跳过标记、恢复位置共享进度。暂停、片尾和后台停止轮询，服务端心跳独立 |
