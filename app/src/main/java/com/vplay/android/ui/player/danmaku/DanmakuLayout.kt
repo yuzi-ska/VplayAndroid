@@ -41,18 +41,10 @@ internal class DanmakuLayout(
     val maxLifeMs: Int,
 )
 
-/**
- * 计算轨道数量：可用高度 = 视图高 × 显示区域比例，行高 = 字号 × [DANMAKU_LANE_HEIGHT_FACTOR]。
- * 至少 1 条轨道，避免极小窗口下直接不出弹幕。
- */
-internal fun danmakuLaneCount(
-    viewHeightPx: Float,
-    textSizePx: Float,
-    displayAreaPercent: Int,
-): Int {
-    if (viewHeightPx <= 0f || textSizePx <= 0f) return 1
-    val usable = viewHeightPx * (displayAreaPercent.coerceIn(0, 100) / 100f)
-    return max(1, floor(usable / (textSizePx * DANMAKU_LANE_HEIGHT_FACTOR)).toInt())
+/** 按实际显示区域和渲染字号分轨，至少保留一行。 */
+internal fun danmakuLaneCount(areaHeightPx: Float, laneHeightPx: Float): Int {
+    if (laneHeightPx <= 0f) return 1
+    return max(1, floor(areaHeightPx / laneHeightPx).toInt())
 }
 
 /**
@@ -77,16 +69,13 @@ internal fun layoutDanmaku(
     val lifeMs = max(1, (DANMAKU_BASE_LIFE_MS / speedFactor).toInt())
     val laneState: MutableList<LaneState> = MutableList(laneCount) { LaneState() }
     val placed = ArrayList<DanmakuLayoutItem>(min(items.size, maxOnScreen * 4))
-    // 密度准入：按时间顺序维护"仍存活条目"的结束时间队列
-    val aliveEndTimes = ArrayDeque<Int>()
-    var maxLife = 0
+    // 同次排版的存活时长相同，结束时间也有序，直接复用已排好的列表。
+    var firstAlive = 0
 
     for (item in items) {
         val startMs = item.timeMs.coerceAtLeast(0L).toInt()
-        while (aliveEndTimes.isNotEmpty() && aliveEndTimes.first() <= startMs) {
-            aliveEndTimes.removeFirst()
-        }
-        if (aliveEndTimes.size >= maxOnScreen) continue
+        while (firstAlive < placed.size && placed[firstAlive].endTimeMs <= startMs) firstAlive++
+        if (placed.size - firstAlive >= maxOnScreen) continue
 
         val textWidth = textWidthOf(item.text)
         if (textWidth <= 0f) continue
@@ -112,8 +101,6 @@ internal fun layoutDanmaku(
         state.lastTextWidthPx = textWidth
         state.lastSpeedPxPerMs = speedPxPerMs
         state.occupiedUntilMs = startMs + lifeMs
-        aliveEndTimes.addLast(startMs + lifeMs)
-        maxLife = max(maxLife, lifeMs)
         placed += DanmakuLayoutItem(
             item = item,
             laneIndex = laneIndex,
@@ -123,7 +110,7 @@ internal fun layoutDanmaku(
             endTimeMs = startMs + lifeMs,
         )
     }
-    return DanmakuLayout(placed, maxLife)
+    return DanmakuLayout(placed, if (placed.isEmpty()) 0 else lifeMs)
 }
 
 /**

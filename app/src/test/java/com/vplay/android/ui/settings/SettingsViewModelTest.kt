@@ -13,6 +13,7 @@ import com.vplay.android.data.settings.SettingsSnapshot
 import com.vplay.android.data.settings.DEFAULT_DATA_CACHE_LIMIT_BYTES
 import com.vplay.android.data.settings.DEFAULT_IMAGE_CACHE_LIMIT_BYTES
 import com.vplay.android.data.settings.DEFAULT_MONET_COLOR_ENABLED
+import com.vplay.android.data.settings.DanmakuChange
 import com.vplay.android.data.settings.DanmakuPreferences
 import com.vplay.android.data.settings.DanmakuService
 import com.vplay.android.data.settings.SettingsStore
@@ -566,7 +567,7 @@ class SettingsViewModelTest {
                 sourceViewIds(HomeSourceKind.ContinueWatching),
                 sourceViewIds(HomeSourceKind.LatestMedia),
             ),
-            playback = PlaybackPreferences(preferredSubtitle, danmaku),
+            playback = PlaybackPreferences(preferredSubtitle, danmakuPreferencesFlow.value),
             danmakuService = service,
         ).also { readGate?.await() }
 
@@ -581,7 +582,7 @@ class SettingsViewModelTest {
         // 模拟 DataStore 写盘挂起：竞态用例用它把首次写卡在挂起点上（按来源各一份）
         val writeGates: MutableMap<HomeSourceKind, CompletableDeferred<Unit>> = mutableMapOf()
 
-        var danmaku: DanmakuPreferences = DanmakuPreferences()
+        override val danmakuPreferencesFlow = MutableStateFlow(DanmakuPreferences())
 
         fun sourceViewIds(kind: HomeSourceKind): List<String> = selections.getValue(kind).toList()
 
@@ -613,8 +614,8 @@ class SettingsViewModelTest {
         override suspend fun setLatestMediaViewIds(viewIds: List<String>) {
             writeSourceViewIds(HomeSourceKind.LatestMedia, viewIds)
         }
-        override suspend fun setDanmakuPreferences(preferences: DanmakuPreferences) {
-            danmaku = preferences
+        override suspend fun updateDanmakuPreferences(change: DanmakuChange) {
+            danmakuPreferencesFlow.value = change(danmakuPreferencesFlow.value)
         }
 
         override val monetColorEnabledFlow: Flow<Boolean> = monetColorState

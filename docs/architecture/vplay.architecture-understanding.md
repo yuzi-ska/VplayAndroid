@@ -110,7 +110,15 @@ flowchart TD
     state -->|请求播放会话和条目元数据| repo
     state -->|按条目控制弹幕| danmaku["PlayerDanmakuController"]
     danmaku -->|请求弹幕| source["DanmakuSource"]
-    danmaku -->|保存弹幕偏好| settings["SettingsStore"]
+    screen --> controls["DanmakuControls"]
+    settingsPage["SettingsScreen"] --> controls
+    settingsPage --> settingsVm["SettingsViewModel"]
+    settingsVm --> editor["DanmakuPreferenceEditor"]
+    danmaku --> editor
+    editor -->|按字段提交| settings["SettingsStore"]
+    settings -->|订阅偏好| editor
+    screen -->|条目与偏好| overlay["DanmakuOverlay"]
+    overlay -->|一次更新| view["DanmakuView"]
     source -->|读取地址和可选令牌| settings
     source -->|匹配并加载弹幕| comments["第三方弹幕服务"]
     service -->|加载媒体流| emby["Emby Server"]
@@ -141,6 +149,8 @@ flowchart TD
 Emby 直接提供主片 M2TS 时，`M2tsDataSource` 检测 192 字节包，`M2tsPacketReader` 剥离前缀并按 188 字节逻辑地址记录 PCR。`M2tsSeekExtractor` 先查本次播放的索引，未命中时在 Loader 内按需插值校正。时钟异常、定位没有进展或用完 4 次探测预算时回退到 Media3 搜索。普通 TS 使用默认提取器，ISO 按 CLPI 定位。
 
 直出 M2TS 和 ISO 片段共用 `BlurayTsPayloadReaderFactory`，跳转后可从 H.264 非 IDR 的 I 帧恢复。主片流本身不提供 BDMV 目录导航。
+
+两页共用弹幕控件。各自的 `DanmakuPreferenceEditor` 将本页预览和待保存操作叠加到最新偏好上。滑块松手、切换开关或增删屏蔽词时，DataStore 按本次操作更新同一份偏好。保存失败时当前页提示用户，后续编辑只保存实际改动的字段。
 
 `SettingsViewModel` 分开接收 Dandan API 地址和用户令牌。`PlayerDanmakuController` 重新开启弹幕时优先复用本集已匹配的结果。需要加载时，`AppContainer` 装配的 `DanmakuSource` 从 `SettingsStore` 读取配置，再由 `DandanplayDanmakuSource` 发起请求。未配置时提示设置入口，关闭或切集时取消请求。切集成功立即清空旧弹幕，新条目信息到达后再匹配。回写前核对条目 ID。
 
@@ -278,7 +288,9 @@ flowchart TD
 | 会话登记与回收 | PlaybackSessionRegistry | 每次起播使用独立的 mediaId，同账号换令牌时同步通知当前 ViewModel。未交接的会话由 ViewModel 清理，已接管的会话由 PlaybackService 回收 |
 | ISO 块缓存和预读 | BlurayIsoSession | 每次准备媒体源时创建。最后一个片段关闭时回收当前响应和预读，释放媒体源时取消在途请求 |
 | 直出 M2TS 的 PCR 索引 | M2tsFraming | 先扫尾时暂存原始时钟，读到片头原点后并入索引。同一媒体源的跳转和重试共用，最多 8192 个点。切源时重建，不写入磁盘 |
+| 弹幕偏好与预览 | DataStoreSettingsStore、DanmakuPreferenceEditor | 偏好跨启动保留。设置页和播放器各自随 ViewModel 订阅。拖动预览仅在本页生效，快照只用于初始化 |
 | 本集弹幕与请求 | PlayerDanmakuController | 关闭时取消请求，重新开启可复用本集结果。切集时立即清空旧弹幕并取消请求，退出时清理 |
+| 弹幕排版与测量 | DanmakuView | 重新开启时按最新偏好一次过滤和排版。当前弹幕列表按字号复用文本宽度。更换列表、字号或释放时清空宽度，列表或屏蔽词变化时更新过滤结果。仅调整显示区域且行数相同时沿用原排版 |
 | 播控可见性、防误触和播放方向 | PlayerScreen | 手机默认跟随传感器，手动切换后仅在前台等待设备转到目标方向。全屏锁定当前方向，系统分屏只锁触控。解锁、切换内外屏、进入系统管理的窗口或片尾时清除手动选择。片尾按当前显示区更新方向，重播恢复播放策略 |
 | 实际播放、系统媒体控制 | PlaybackService | 跟随 MediaSessionService，按媒体项和账号绑定进度上报 |
 

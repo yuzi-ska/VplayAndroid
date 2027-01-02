@@ -5,6 +5,8 @@
 
 package com.vplay.android.ui.player.danmaku
 
+import com.vplay.android.data.danmaku.DANMAKU_ITEM_LIMIT
+import com.vplay.android.data.settings.danmakuMaxOnScreen
 import com.vplay.android.domain.model.DanmakuItem
 import com.vplay.android.domain.model.DanmakuMode
 import org.junit.Assert.assertEquals
@@ -22,10 +24,10 @@ class DanmakuLayoutTest {
 
     @Test
     fun laneCount_usesDisplayAreaAndLineHeight() {
-        // 1000 * 80% / (40 * 1.25) = 16
-        assertEquals(16, danmakuLaneCount(viewHeightPx = 1000f, textSizePx = textSize, displayAreaPercent = 80))
+        val laneHeight = textSize * DANMAKU_LANE_HEIGHT_FACTOR
+        assertEquals(16, danmakuLaneCount(areaHeightPx = 800f, laneHeightPx = laneHeight))
         // 极小窗口也至少 1 条轨道
-        assertEquals(1, danmakuLaneCount(viewHeightPx = 10f, textSizePx = textSize, displayAreaPercent = 100))
+        assertEquals(1, danmakuLaneCount(areaHeightPx = 10f, laneHeightPx = laneHeight))
     }
 
     @Test
@@ -196,6 +198,28 @@ class DanmakuLayoutTest {
     }
 
     @Test
+    fun sustainedMixedTraffic_respectsDensityAndPreventsCollisionsUntilExpiry() {
+        val items = List(DANMAKU_ITEM_LIMIT) { i ->
+            val time = i * 10L
+            when (i % 47) {
+                5 -> fixed(time, DanmakuMode.Top, "顶部")
+                13 -> fixed(time, DanmakuMode.Bottom, "底部")
+                else -> scroll(time, "弹".repeat(1 + i % 17))
+            }
+        }
+        for (density in listOf(30, 100)) {
+            val limit = danmakuMaxOnScreen(density)
+            for (lanes in listOf(1, 4, 14, 29)) {
+                val placed = layout(items, laneCount = lanes, maxOnScreen = limit)
+                val peak = checkActiveLanes(placed, lanes)
+                assertTrue(peak in 2..limit)
+                if (lanes == 29) assertEquals(limit, peak)
+                assertTrue(placed.items.last().endTimeMs >= items.last().timeMs)
+            }
+        }
+    }
+
+    @Test
     fun layout_respectsDensityLimit() {
         // 同一时刻 10 条，密度上限 2 → 只准入 2 条（与轨道数无关）
         val items = List(10) { index -> scroll(timeMs = 0, text = "密集$index") }
@@ -256,34 +280,33 @@ class DanmakuLayoutTest {
             index += 1
             t += 25L
         }
-        val layout = layout(items, laneCount = 5, maxOnScreen = 80)
-        val viewWidth = viewWidth
-        val placed = layout.items
+        checkActiveLanes(layout(items, laneCount = 5, maxOnScreen = 80), lanes = 5)
+    }
 
+    private fun checkActiveLanes(layout: DanmakuLayout, lanes: Int): Int {
+        val active = ArrayDeque<DanmakuLayoutItem>()
+        var peak = 0
         var checkedPairs = 0
-        for (i in placed.indices) {
-            for (j in i + 1 until placed.size) {
-                val a = placed[i]
-                val b = placed[j]
-                if (a.laneIndex != b.laneIndex) continue
-                val from = maxOf(a.startTimeMs, b.startTimeMs).toFloat()
-                val to = minOf(a.endTimeMs, b.endTimeMs).toFloat()
-                if (to <= from) continue
+        for (next in layout.items) {
+            while (active.isNotEmpty() && active.first().endTimeMs <= next.startTimeMs) active.removeFirst()
+            assertTrue(next.laneIndex in 0 until lanes)
+            for (prior in active) {
+                if (prior.laneIndex != next.laneIndex) continue
+                assertEquals(DanmakuMode.Scroll, prior.item.mode)
+                assertEquals(DanmakuMode.Scroll, next.item.mode)
                 checkedPairs += 1
-                // 两条都是横向匀速运动：只需检查交叠窗口的两个端点
-                for (time in listOf(from, to)) {
-                    val aLeft = viewWidth - (time - a.startTimeMs) * a.speedPxPerMs
-                    val bLeft = viewWidth - (time - b.startTimeMs) * b.speedPxPerMs
-                    val noOverlap = aLeft + a.textWidthPx <= bLeft || bLeft + b.textWidthPx <= aLeft
-                    assertTrue(
-                        "同轨重叠：lane=${a.laneIndex} t=$time a=[${a.item.id}] b=[${b.item.id}]",
-                        noOverlap,
-                    )
+                // 两条都匀速向左，共存区间首尾均无相交则中间也不会相交。
+                for (time in listOf(next.startTimeMs, prior.endTimeMs)) {
+                    val right = viewWidth - (time - prior.startTimeMs) * prior.speedPxPerMs + prior.textWidthPx
+                    val left = viewWidth - (time - next.startTimeMs) * next.speedPxPerMs
+                    assertTrue("同轨重叠 lane=${next.laneIndex} t=$time", right <= left)
                 }
             }
+            active.addLast(next)
+            peak = maxOf(peak, active.size)
         }
-        // 该密度下确实存在同轨共存，否则用例等于没测
         assertTrue("没有形成同轨共存样本", checkedPairs > 0)
+        return peak
     }
 
     @Test

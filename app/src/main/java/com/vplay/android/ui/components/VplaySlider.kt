@@ -70,11 +70,9 @@ internal fun VplaySlider(
     val scope = rememberCoroutineScope()
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnFinish by rememberUpdatedState(onValueChangeFinished)
-    // 转发 lambda 读 rememberUpdatedState：状态对象只建一次，也不会捕获重组时的过期闭包
     val sliderState = remember(steps, valueRange) {
         SliderState(value = value, steps = steps, valueRange = valueRange)
     }
-    sliderState.onValueChange = { currentOnValueChange(it) }
     // 外部来源的值变化（如设置从 DataStore 异步载入）同步进状态；拖动中的回写在这里是等值 no-op
     LaunchedEffect(value) {
         if (sliderState.value != value) sliderState.value = value
@@ -95,57 +93,51 @@ internal fun VplaySlider(
                     val thumbWidthPx = thumbSize.width.toFloat()
                     val downX = down.position.x
                     val downY = down.position.y
-                    var engaged = false
-                    var finished = false
                     var press: PressInteraction.Press? = null
-                    fun finishGesture() {
-                        if (engaged && !finished) {
-                            finished = true
-                            currentOnFinish()
-                        }
-                        press?.let {
-                            press = null
-                            scope.launch { interactionSource.emit(PressInteraction.Release(it)) }
-                        }
-                    }
+                    var changed = false
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            val dx = change.position.x - downX
-                            val dy = change.position.y - downY
-                            if (!engaged) {
-                                val horizontal = abs(dx)
-                                val vertical = abs(dy)
+                            // 快速横拖可能在抬手时才越过阈值。取消事件不提供有效的结束位置。
+                            if (!change.pressed && change.isConsumed) break
+                            if (press == null) {
+                                val horizontal = abs(change.position.x - downX)
+                                val vertical = abs(change.position.y - downY)
                                 if (vertical > viewConfiguration.touchSlop && vertical >= horizontal) {
                                     // 竖向手势不改值也不消费，让外层滚动容器接管
                                     return@awaitEachGesture
                                 }
                                 if (horizontal > viewConfiguration.touchSlop && horizontal > vertical) {
-                                    engaged = true
                                     val p = PressInteraction.Press(down.position)
                                     press = p
                                     scope.launch { interactionSource.emit(p) }
                                 } else {
+                                    if (!change.pressed) break
                                     continue
                                 }
                             }
-                            // 双写：状态更新保证轨道/滑块视觉立即跟随；显式回调保证预览链路不依赖
-                            // SliderState.value setter 的触发语义（两条路径对调用方都是幂等快照）
-                            val nextValue = sliderValueFromPointerX(
+                            val previous = sliderState.value
+                            sliderState.value = sliderValueFromPointerX(
                                 pointerX = change.position.x,
                                 trackWidthPx = widthPx,
                                 thumbWidthPx = thumbWidthPx,
                                 valueRange = valueRange,
                                 isRtl = isRtl,
                             )
-                            sliderState.value = nextValue
-                            currentOnValueChange(nextValue)
+                            // Material3 按 steps 吸附，同一档内移动不重复触发预览。
+                            if (sliderState.value != previous) {
+                                changed = true
+                                currentOnValueChange(sliderState.value)
+                            }
                             change.consume()
+                            if (!change.pressed) break
                         }
                     } finally {
-                        finishGesture()
+                        if (changed) currentOnFinish()
+                        press?.let {
+                            scope.launch { interactionSource.emit(PressInteraction.Release(it)) }
+                        }
                     }
                 }
             }

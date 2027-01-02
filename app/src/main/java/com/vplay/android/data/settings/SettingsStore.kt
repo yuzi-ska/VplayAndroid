@@ -114,6 +114,9 @@ data class DanmakuPreferences(
     val blockedKeywords: List<String> = emptyList(),
 )
 
+/** 只修改本次操作涉及的字段，预览和事务写入使用同一变换。 */
+typealias DanmakuChange = (DanmakuPreferences) -> DanmakuPreferences
+
 /** 默认开：弹幕源未配置时功能整体降级为"未配置"，不会因为默认值而产生意外请求 */
 const val DEFAULT_DANMAKU_ENABLED = true
 
@@ -141,15 +144,15 @@ const val DANMAKU_SPEED_STEP_PERCENT = 10
 const val DEFAULT_DANMAKU_SPEED_PERCENT = 100
 
 /** 弹幕显示区域：默认只占上方 80%，底部留给字幕 */
-const val DANMAKU_DISPLAY_AREA_MIN_PERCENT = 40
+const val DANMAKU_DISPLAY_AREA_MIN_PERCENT = 10
 const val DANMAKU_DISPLAY_AREA_MAX_PERCENT = 100
-const val DANMAKU_DISPLAY_AREA_STEP_PERCENT = 10
+const val DANMAKU_DISPLAY_AREA_STEP_PERCENT = 5
 const val DEFAULT_DANMAKU_DISPLAY_AREA_PERCENT = 80
 
 /** 屏蔽词条数上限：超出忽略，避免偏好文件被拖大 */
 const val DANMAKU_BLOCKED_KEYWORDS_MAX = 50
 
-/** 单条屏蔽词长度上限：`isBlocked` 会对每条弹幕做子串匹配，超长词纯属负担 */
+/** 单条屏蔽词长度上限，限制逐条弹幕做子串匹配的开销。 */
 const val DANMAKU_BLOCKED_KEYWORD_MAX_LENGTH = 32
 
 /** 密度百分比 → 同屏上限；渲染引擎与 UI 提示共用同一换算 */
@@ -250,7 +253,8 @@ interface SettingsStore {
     suspend fun danmakuService(): DanmakuService
     suspend fun setDanmakuService(value: DanmakuService)
     suspend fun reserveAutomaticUpdateCheck(nowMs: Long): Boolean
-    suspend fun setDanmakuPreferences(preferences: DanmakuPreferences)
+    val danmakuPreferencesFlow: Flow<DanmakuPreferences>
+    suspend fun updateDanmakuPreferences(change: DanmakuChange)
     /** 播放器画面比例模式（全局偏好，跨内容记忆） */
     suspend fun setDisplayAspectMode(value: DisplayAspectMode)
     /** 全局莫奈取色开关变化流（供根主题 VplayTheme 实时响应，不因无关偏好写入重组） */
@@ -282,7 +286,8 @@ object NoOpSettingsStore : SettingsStore {
     override suspend fun danmakuService() = DanmakuService()
     override suspend fun setDanmakuService(value: DanmakuService) = Unit
     override suspend fun reserveAutomaticUpdateCheck(nowMs: Long): Boolean = false
-    override suspend fun setDanmakuPreferences(preferences: DanmakuPreferences) = Unit
+    override val danmakuPreferencesFlow = flowOf(DanmakuPreferences())
+    override suspend fun updateDanmakuPreferences(change: DanmakuChange) = Unit
     override suspend fun setDisplayAspectMode(value: DisplayAspectMode) = Unit
     override val monetColorEnabledFlow: Flow<Boolean> = flowOf(DEFAULT_MONET_COLOR_ENABLED)
     override suspend fun monetColorEnabled(): Boolean = DEFAULT_MONET_COLOR_ENABLED
@@ -459,10 +464,16 @@ class DataStoreSettingsStore(
         return due
     }
 
-    override suspend fun setDanmakuPreferences(preferences: DanmakuPreferences) {
-        val encoded = encodeDanmakuPreferences(preferences)
+    override val danmakuPreferencesFlow: Flow<DanmakuPreferences>
+        get() = context.settingsDataStore.data
+            .map { it[PreferencesKeys.DANMAKU_PREFERENCES] }
+            .distinctUntilChanged()
+            .map(::decodeDanmakuPreferences)
+
+    override suspend fun updateDanmakuPreferences(change: DanmakuChange) {
         context.settingsDataStore.edit { prefs ->
-            prefs[PreferencesKeys.DANMAKU_PREFERENCES] = encoded
+            val key = PreferencesKeys.DANMAKU_PREFERENCES
+            prefs[key] = encodeDanmakuPreferences(change(decodeDanmakuPreferences(prefs[key])))
         }
     }
 

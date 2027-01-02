@@ -63,27 +63,20 @@ import com.vplay.android.R
 import com.vplay.android.data.settings.DATA_CACHE_LIMIT_MAX_BYTES
 import com.vplay.android.data.settings.DATA_CACHE_LIMIT_MIN_BYTES
 import com.vplay.android.data.settings.DATA_CACHE_LIMIT_STEP_BYTES
-import com.vplay.android.data.settings.DANMAKU_DENSITY_MAX_PERCENT
-import com.vplay.android.data.settings.DANMAKU_DENSITY_MIN_PERCENT
-import com.vplay.android.data.settings.DANMAKU_DENSITY_STEP_PERCENT
-import com.vplay.android.data.settings.DANMAKU_FONT_SCALE_MAX_PERCENT
-import com.vplay.android.data.settings.DANMAKU_FONT_SCALE_MIN_PERCENT
-import com.vplay.android.data.settings.DANMAKU_FONT_SCALE_STEP_PERCENT
-import com.vplay.android.data.settings.danmakuSliderSteps
-import com.vplay.android.data.settings.snapDanmakuPercent
+import com.vplay.android.data.settings.DanmakuService
 import com.vplay.android.data.settings.IMAGE_CACHE_LIMIT_MAX_BYTES
 import com.vplay.android.data.settings.IMAGE_CACHE_LIMIT_MIN_BYTES
 import com.vplay.android.data.settings.IMAGE_CACHE_LIMIT_STEP_BYTES
 import com.vplay.android.data.settings.MEGABYTE
 import com.vplay.android.data.settings.PreferredSubtitleLanguage
-import com.vplay.android.data.settings.DanmakuService
+import com.vplay.android.ui.components.DanmakuControls
+import com.vplay.android.ui.components.ErrorDetailDialog
 import com.vplay.android.ui.components.PasswordKeyboardOptions
 import com.vplay.android.ui.components.PlainHttpWarning
 import com.vplay.android.ui.components.ServerUrlKeyboardOptions
-import com.vplay.android.ui.components.isPlainHttpServerUrl
-import com.vplay.android.ui.components.ErrorDetailDialog
 import com.vplay.android.ui.components.VplayOutlinedCard
 import com.vplay.android.ui.components.VplaySlider
+import com.vplay.android.ui.components.isPlainHttpServerUrl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -292,38 +285,12 @@ fun SettingsScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                DanmakuPreferenceSlider(
-                    title = stringResource(R.string.danmaku_font_size),
-                    valuePercent = uiState.danmakuPreferences.fontScalePercent,
-                    minPercent = DANMAKU_FONT_SCALE_MIN_PERCENT,
-                    maxPercent = DANMAKU_FONT_SCALE_MAX_PERCENT,
-                    stepPercent = DANMAKU_FONT_SCALE_STEP_PERCENT,
-                    onPreview = { percent ->
-                        viewModel.previewDanmakuPreferences(
-                            uiState.danmakuPreferences.copy(fontScalePercent = percent),
-                        )
-                    },
+                DanmakuControls(
+                    preferences = uiState.danmakuPreferences,
+                    onPreview = viewModel::previewDanmakuPreferences,
                     onCommit = viewModel::commitDanmakuPreferences,
-                )
-                DanmakuPreferenceSlider(
-                    title = stringResource(R.string.danmaku_density),
-                    valuePercent = uiState.danmakuPreferences.densityPercent,
-                    minPercent = DANMAKU_DENSITY_MIN_PERCENT,
-                    maxPercent = DANMAKU_DENSITY_MAX_PERCENT,
-                    stepPercent = DANMAKU_DENSITY_STEP_PERCENT,
-                    hint = stringResource(R.string.danmaku_density_hint),
-                    onPreview = { percent ->
-                        viewModel.previewDanmakuPreferences(
-                            uiState.danmakuPreferences.copy(densityPercent = percent),
-                        )
-                    },
-                    onCommit = viewModel::commitDanmakuPreferences,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.danmaku_settings_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    onAddKeyword = viewModel::addDanmakuBlockedKeyword,
+                    onRemoveKeyword = viewModel::removeDanmakuBlockedKeyword,
                 )
             }
 
@@ -385,57 +352,6 @@ fun SettingsScreen(
         )
     }
 
-}
-
-/**
- * 设置页弹幕参数滑块（浅色主题）：拖动中只回调预览，松手才落盘，
- * 与播放器面板同一份偏好，下次进入播放器生效。
- */
-@Composable
-private fun DanmakuPreferenceSlider(
-    title: String,
-    valuePercent: Int,
-    minPercent: Int,
-    maxPercent: Int,
-    stepPercent: Int,
-    onPreview: (Int) -> Unit,
-    onCommit: () -> Unit,
-    hint: String? = null,
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Text(
-                text = stringResource(R.string.danmaku_percent_value, valuePercent),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        VplaySlider(
-            value = valuePercent.toFloat(),
-            onValueChange = { raw ->
-                onPreview(snapDanmakuPercent(raw, minPercent, maxPercent, stepPercent))
-            },
-            onValueChangeFinished = onCommit,
-            valueRange = minPercent.toFloat()..maxPercent.toFloat(),
-            steps = danmakuSliderSteps(minPercent, maxPercent, stepPercent),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        hint?.let { text ->
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
 }
 
 /** 将构建变体的版本名与单调递增的版本号放进同一行，便于用户反馈时定位安装包。 */

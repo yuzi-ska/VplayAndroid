@@ -10,6 +10,7 @@ import com.vplay.android.data.danmaku.DanmakuSource
 import com.vplay.android.data.danmaku.NoOpDanmakuSource
 import com.vplay.android.data.settings.DEFAULT_AUTO_PLAY_NEXT_ENABLED
 import com.vplay.android.data.settings.DEFAULT_DISPLAY_ASPECT_MODE
+import com.vplay.android.data.settings.DanmakuChange
 import com.vplay.android.data.settings.DanmakuPreferences
 import com.vplay.android.data.settings.DisplayAspectMode
 import com.vplay.android.data.settings.NoOpSettingsStore
@@ -166,6 +167,7 @@ class PlayerViewModel(
         _uiState.value = PlayerUiState(
             isLoading = true,
             currentItemId = itemId,
+            danmakuPreferences = _uiState.value.danmakuPreferences,
             randomQueueItemIds = queueItemIds,
             randomQueueIndex = queueIndex,
         )
@@ -173,6 +175,8 @@ class PlayerViewModel(
             runCatchingCancellable {
                 autoPlaySettingJob?.join()
                 val preferences = settingsStore.playbackPreferences()
+                ensureActive()
+                danmakuController.editor.initialize(preferences.danmakuPreferences)
                 val session = sessionRepository.loadSession()
                     ?: throw IllegalStateException("未登录，请先登录")
                 ensureActive()
@@ -208,7 +212,6 @@ class PlayerViewModel(
                         preferredSubtitleLanguage = preferences.preferredSubtitleLanguage,
                         autoPlayNextEnabled = preferences.autoPlayNextEnabled,
                         displayAspectMode = preferences.displayAspectMode,
-                        danmakuPreferences = preferences.danmakuPreferences,
                         mediaLaunch = launch,
                     )
                 }
@@ -871,7 +874,7 @@ class PlayerViewModel(
         autoNextJob?.cancel()
         autoNextJob = null
         // 弹幕：取消在途请求并释放条目与布局（渲染层在离开播放页时随之销毁）
-        danmakuController.clearOnExit()
+        danmakuController.resetForMediaChange()
         clearMediaBinding()
         // 未消费的启动指令：退出后不会再有 setMediaItem，未起播的注册表条目即时回收
         state.mediaLaunch?.let { PlaybackSessionRegistry.remove(it.mediaId) }
@@ -886,16 +889,15 @@ class PlayerViewModel(
 
     // region 弹幕（委托给 PlayerDanmakuController）
 
-    fun setDanmakuEnabled(enabled: Boolean) = danmakuController.setEnabled(enabled)
+    fun setDanmakuEnabled(enabled: Boolean) = danmakuController.editor.setEnabled(enabled)
 
-    fun previewDanmakuPreferences(preferences: DanmakuPreferences) =
-        danmakuController.previewPreferences(preferences)
+    fun previewDanmakuPreferences(change: DanmakuChange) = danmakuController.editor.preview(change)
 
-    fun commitDanmakuPreferences() = danmakuController.commitPreferences()
+    fun commitDanmakuPreferences() = danmakuController.editor.commit()
 
-    fun addDanmakuBlockedKeyword(keyword: String) = danmakuController.addBlockedKeyword(keyword)
+    fun addDanmakuBlockedKeyword(keyword: String) = danmakuController.editor.addBlockedKeyword(keyword)
 
-    fun removeDanmakuBlockedKeyword(keyword: String) = danmakuController.removeBlockedKeyword(keyword)
+    fun removeDanmakuBlockedKeyword(keyword: String) = danmakuController.editor.removeBlockedKeyword(keyword)
 
     // endregion
 

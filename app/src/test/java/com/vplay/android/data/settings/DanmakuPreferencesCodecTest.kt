@@ -25,6 +25,20 @@ class DanmakuPreferencesCodecTest {
     }
 
     @Test
+    fun displayArea_snapsAndPersistsEveryFivePercentFromTenToFullHeight() {
+        val min = DANMAKU_DISPLAY_AREA_MIN_PERCENT
+        val max = DANMAKU_DISPLAY_AREA_MAX_PERCENT
+        val step = DANMAKU_DISPLAY_AREA_STEP_PERCENT
+        assertEquals(17, danmakuSliderSteps(min, max, step))
+        for (area in 10..100 step 5) {
+            assertEquals(area, snapDanmakuPercent(area - 1f, min, max, step))
+            val preferences = DanmakuPreferences(displayAreaPercent = area)
+            assertEquals(preferences, decodeDanmakuPreferences(encodeDanmakuPreferences(preferences)))
+        }
+        assertEquals(10, decodeDanmakuPreferences("""{"displayAreaPercent":0}""").displayAreaPercent)
+    }
+
+    @Test
     fun encodeDecode_roundTrips() {
         val preferences = DanmakuPreferences(
             enabled = false,

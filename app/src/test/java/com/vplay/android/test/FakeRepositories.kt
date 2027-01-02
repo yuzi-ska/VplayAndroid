@@ -10,12 +10,14 @@ package com.vplay.android.test
 import com.vplay.android.core.serialization.AppJson
 import com.vplay.android.data.cache.CacheStats
 import com.vplay.android.data.cache.ContentCacheStore
+import com.vplay.android.data.settings.DanmakuChange
 import com.vplay.android.data.settings.DanmakuPreferences
 import com.vplay.android.data.settings.HomeSourceSelections
+import com.vplay.android.data.settings.NoOpSettingsStore
 import com.vplay.android.data.settings.PlaybackPreferences
 import com.vplay.android.data.settings.SettingsSnapshot
-import com.vplay.android.data.settings.NoOpSettingsStore
 import com.vplay.android.data.settings.SettingsStore
+import com.vplay.android.data.settings.clampDanmakuPreferences
 import com.vplay.android.domain.model.BaseItem
 import com.vplay.android.domain.model.Chapter
 import com.vplay.android.domain.model.DeviceProfile
@@ -31,6 +33,7 @@ import com.vplay.android.domain.model.UserItemData
 import com.vplay.android.domain.model.View
 import com.vplay.android.domain.repository.EmbyRepository
 import com.vplay.android.domain.repository.SessionRepository
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.KSerializer
 
 open class FakeEmbyRepository : EmbyRepository {
@@ -302,7 +305,7 @@ class FakeHomeSourceSettingsStore(
     var featured: List<String> = emptyList(),
     var continueWatching: List<String> = emptyList(),
     var latestMedia: List<String> = emptyList(),
-    var danmaku: DanmakuPreferences = DanmakuPreferences(),
+    danmaku: DanmakuPreferences = DanmakuPreferences(),
 ) : SettingsStore by NoOpSettingsStore {
     override suspend fun homeSources() = HomeSourceSelections(featured, continueWatching, latestMedia)
     override suspend fun playbackPreferences() = PlaybackPreferences(danmakuPreferences = danmaku)
@@ -320,7 +323,10 @@ class FakeHomeSourceSettingsStore(
         latestMedia = viewIds
     }
 
-    override suspend fun setDanmakuPreferences(preferences: DanmakuPreferences) {
-        danmaku = preferences
+    override val danmakuPreferencesFlow = MutableStateFlow(danmaku)
+    val danmaku get() = danmakuPreferencesFlow.value
+
+    override suspend fun updateDanmakuPreferences(change: DanmakuChange) {
+        danmakuPreferencesFlow.value = clampDanmakuPreferences(change(danmaku))
     }
 }

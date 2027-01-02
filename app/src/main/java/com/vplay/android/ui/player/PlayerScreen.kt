@@ -851,7 +851,6 @@ fun PlayerScreen(
                         DanmakuOverlay(
                             player = controller,
                             items = (uiState.danmaku as? DanmakuUiState.Ready)?.items.orEmpty(),
-                            enabled = uiState.danmakuPreferences.enabled,
                             preferences = uiState.danmakuPreferences,
                             displayAspectMode = uiState.displayAspectMode,
                             modifier = Modifier.matchParentSize(),

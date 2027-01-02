@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.vplay.android.data.session.AesGcmTokenProtector
 import com.vplay.android.data.session.PassthroughTokenProtector
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -70,7 +71,7 @@ class ServiceSettingsTest {
         store.setAutoPlayNextEnabled(false)
         store.setMonetColorEnabled(false)
         store.setDisplayAspectMode(DisplayAspectMode.RATIO_16_9)
-        store.setDanmakuPreferences(DanmakuPreferences(enabled = false))
+        store.updateDanmakuPreferences { it.copy(enabled = false) }
         val snapshot = store.settingsSnapshot()
         assertEquals(listOf("library-a"), snapshot.sources.featuredViewIds)
         assertEquals(listOf("library-b"), snapshot.sources.continueWatchingViewIds)
@@ -83,6 +84,25 @@ class ServiceSettingsTest {
         assertEquals(snapshot.playback, store.playbackPreferences())
         store.setAutoPlayNextEnabled(true)
         assertTrue(store.autoPlayNextEnabled())
+    }
+
+    @Test
+    fun simultaneousDanmakuChangesMergeWithExistingPreferencesAcrossInstances() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val player = DataStoreSettingsStore(context)
+        val settings = DataStoreSettingsStore(context)
+        val original = DanmakuPreferences(fontScalePercent = 130, opacityPercent = 70, blockedKeywords = listOf("测试"))
+        context.settingsDataStore.edit {
+            it[stringPreferencesKey("danmaku_preferences")] = encodeDanmakuPreferences(original)
+        }
+        val area = launch { player.updateDanmakuPreferences { it.copy(displayAreaPercent = 10) } }
+        val density = launch { settings.updateDanmakuPreferences { it.copy(densityPercent = 60) } }
+        area.join()
+        density.join()
+        val expected = original.copy(displayAreaPercent = 10, densityPercent = 60)
+        assertEquals(expected, player.danmakuPreferencesFlow.first())
+        assertEquals(expected, settings.settingsSnapshot().playback.danmakuPreferences)
+        assertEquals(expected, DataStoreSettingsStore(context).playbackPreferences().danmakuPreferences)
     }
 
     @Test

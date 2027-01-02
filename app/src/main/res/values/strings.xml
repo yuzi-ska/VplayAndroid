@@ -39,6 +39,7 @@
     <string name="danmaku_opacity">不透明度</string>
     <string name="danmaku_display_area">显示区域</string>
     <string name="danmaku_display_area_hint">底部留白，避免遮挡字幕</string>
+    <string name="danmaku_single_row_hint">只在顶部显示一行</string>
     <string name="danmaku_speed">速度</string>
     <string name="danmaku_speed_hint">100% = 8 秒横穿屏幕</string>
     <string name="danmaku_blocked_keywords">屏蔽词</string>

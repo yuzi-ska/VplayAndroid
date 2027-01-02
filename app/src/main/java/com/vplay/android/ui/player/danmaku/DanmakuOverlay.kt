@@ -30,13 +30,13 @@ private const val SAMPLE_INTERVAL_MS = 400L
 internal fun DanmakuOverlay(
     player: Player?,
     items: List<DanmakuItem>,
-    enabled: Boolean,
     preferences: DanmakuPreferences,
     displayAspectMode: DisplayAspectMode,
     modifier: Modifier = Modifier,
 ) {
     val viewState = remember { mutableStateOf<DanmakuView?>(null) }
     val danmakuView = viewState.value
+    val enabled = preferences.enabled
 
     AndroidView(
         modifier = modifier,
@@ -48,7 +48,8 @@ internal fun DanmakuOverlay(
     )
 
     // 视频尺寸下发：决定黑边位置与轨道数；只在变化时重排，不影响已加载条目
-    LaunchedEffect(danmakuView, player) {
+    LaunchedEffect(danmakuView, player, enabled) {
+        if (!enabled) return@LaunchedEffect
         val view = danmakuView ?: return@LaunchedEffect
         val target = player ?: return@LaunchedEffect
         val size = target.videoSize
@@ -60,22 +61,8 @@ internal fun DanmakuOverlay(
         danmakuView?.setDisplayAspectMode(displayAspectMode)
     }
 
-    // 条目与偏好下发：偏好变化即时生效（字号/密度触发重排，透明度/速度/区域即时改属性）
-    LaunchedEffect(danmakuView, items, enabled, preferences) {
-        val view = danmakuView ?: return@LaunchedEffect
-        if (!enabled) {
-            view.setDanmaku(emptyList())
-            return@LaunchedEffect
-        }
-        view.setDanmaku(items)
-        view.updateOptions(
-            fontScalePercent = preferences.fontScalePercent,
-            densityPercent = preferences.densityPercent,
-            opacityPercent = preferences.opacityPercent,
-            speedPercent = preferences.speedPercent,
-            displayAreaPercent = preferences.displayAreaPercent,
-            blockedKeywords = preferences.blockedKeywords,
-        )
+    LaunchedEffect(danmakuView, items, preferences) {
+        danmakuView?.setDanmaku(items, preferences)
     }
 
     // 定时采样兜底：保证恢复播放后继续推进、长播不漂移

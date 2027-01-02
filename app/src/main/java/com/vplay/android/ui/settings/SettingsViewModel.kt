@@ -15,15 +15,16 @@ import com.vplay.android.data.settings.DEFAULT_IMAGE_CACHE_LIMIT_BYTES
 import com.vplay.android.data.settings.DEFAULT_LATEST_MEDIA_VIEW_IDS
 import com.vplay.android.data.settings.DEFAULT_MONET_COLOR_ENABLED
 import com.vplay.android.data.settings.DEFAULT_PREFERRED_SUBTITLE_LANGUAGE
+import com.vplay.android.data.settings.DanmakuChange
 import com.vplay.android.data.settings.DanmakuPreferences
 import com.vplay.android.data.settings.DanmakuService
 import com.vplay.android.data.settings.PreferredSubtitleLanguage
 import com.vplay.android.data.settings.SettingsStore
-import com.vplay.android.data.settings.clampDanmakuPreferences
 import com.vplay.android.domain.model.View
 import com.vplay.android.domain.query.filterDisplayableLibraries
 import com.vplay.android.domain.repository.EmbyRepository
 import com.vplay.android.domain.repository.SessionRepository
+import com.vplay.android.ui.components.DanmakuPreferenceEditor
 import kotlin.reflect.KProperty1
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -89,6 +90,13 @@ class SettingsViewModel(
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+    private val danmakuEditor = DanmakuPreferenceEditor(
+        viewModelScope, settingsStore,
+        onChanged = { value -> _uiState.update { it.copy(danmakuPreferences = value) } },
+        onSaveFailure = { e ->
+            _uiState.update { it.copy(message = "弹幕设置保存失败，请重试", messageDetail = errorDetail(e)) }
+        },
+    )
     private var refreshJob: Job? = null
     // 本地快照读取期间只保护实际编辑过的字段，包括改回原值的操作。
     private var editedDuringRead: MutableSet<KProperty1<SettingsUiState, *>>? = null
@@ -111,6 +119,7 @@ class SettingsViewModel(
                 val imageBytes = imageCacheManager.sizeBytes()
                 val dataStats = contentCache.stats()
                 val settings = settingsStore.settingsSnapshot()
+                danmakuEditor.initialize(settings.playback.danmakuPreferences)
                 _uiState.update { state ->
                     fun <T> merge(field: KProperty1<SettingsUiState, T>, stored: T): T =
                         if (field in edited) field.get(state) else stored
@@ -125,7 +134,6 @@ class SettingsViewModel(
                         featuredSourceViewIds = merge(SettingsUiState::featuredSourceViewIds, settings.sources.featuredViewIds),
                         continueWatchingViewIds = merge(SettingsUiState::continueWatchingViewIds, settings.sources.continueWatchingViewIds),
                         latestMediaViewIds = merge(SettingsUiState::latestMediaViewIds, settings.sources.latestMediaViewIds),
-                        danmakuPreferences = merge(SettingsUiState::danmakuPreferences, settings.playback.danmakuPreferences),
                         danmakuService = merge(SettingsUiState::danmakuService, settings.danmakuService ?: state.danmakuService),
                     )
                 }
@@ -294,24 +302,15 @@ class SettingsViewModel(
         }
     }
 
-    fun setDanmakuEnabled(enabled: Boolean) {
-        previewDanmakuPreferences(_uiState.value.danmakuPreferences.copy(enabled = enabled))
-        commitDanmakuPreferences()
-    }
+    fun setDanmakuEnabled(enabled: Boolean) = danmakuEditor.setEnabled(enabled)
 
-    /** 滑块拖动中只改界面状态；渲染侧在下次进入播放器时读取 */
-    fun previewDanmakuPreferences(preferences: DanmakuPreferences) {
-        editedDuringRead?.add(SettingsUiState::danmakuPreferences)
-        _uiState.update { it.copy(danmakuPreferences = clampDanmakuPreferences(preferences)) }
-    }
+    fun previewDanmakuPreferences(change: DanmakuChange) = danmakuEditor.preview(change)
 
-    /** 松手落盘：先同步更新 UI 再异步写盘，失败弹一次性提示 */
-    fun commitDanmakuPreferences() {
-        val preferences = _uiState.value.danmakuPreferences
-        saveSetting(SettingsUiState::danmakuPreferences) {
-            settingsStore.setDanmakuPreferences(preferences)
-        }
-    }
+    fun commitDanmakuPreferences() = danmakuEditor.commit()
+
+    fun addDanmakuBlockedKeyword(keyword: String) = danmakuEditor.addBlockedKeyword(keyword)
+
+    fun removeDanmakuBlockedKeyword(keyword: String) = danmakuEditor.removeBlockedKeyword(keyword)
 
     private fun persistHomeSourceIds(kind: HomeSourceKind, next: List<String>) {
         _uiState.update { it.withSourceViewIds(kind, next) }

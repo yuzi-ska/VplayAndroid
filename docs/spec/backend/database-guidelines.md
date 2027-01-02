@@ -71,8 +71,10 @@ class DataStoreHomeBadgeStore(private val context: Context) : HomeBadgeStore {
 | --- | --- | --- |
 | `danmaku_service` | 地址和可选用户令牌分字段序列化，整组用 Android Keystore 加密。保存或清空时在同一次编辑中移除旧键 | 默认未配置。读取失败时不发请求，加密失败保留旧值。清空配置时删除键 |
 | `danmaku_base_url` | 兼容旧版加密地址，只读 | 新键缺失时继续按原地址发请求。旧路径可能含令牌，编辑时隐藏，保留到用户明确保存或清空 |
-| `danmaku_preferences` | 开关变化或滑块松手时保存 | 保存弹幕样式和开关，修改服务地址保留样式 |
+| `danmaku_preferences` | 开关或屏蔽词变化、滑块松手时保存 | `displayAreaPercent` 默认 80，读写限制在 10 至 100，保留旧档位。显示区域与字号独立保存，修改服务地址保留样式 |
 | `last_update_check_ms` | 自动检查前在同一次 `edit` 中检查并记录时间 | 首次、间隔满 24 小时或系统时间回拨时允许自动检查。手动检查不受限制 |
+
+> **必须** 设置页与播放器观察 `danmakuPreferencesFlow`。页面快照仅用于初始化弹幕偏好。`updateDanmakuPreferences` 在同一次 DataStore 编辑中读取最新值、应用本次字段变更并编码，禁止用页面整份快照回写。用 `ServiceSettingsTest` 验证跨实例并发编辑，用 `SettingsViewModelDanmakuTest` 验证拖动中同步、延迟写入和失败后再编辑。
 
 > **必须** 设置页用 `settingsSnapshot()`，首页用 `homeSources()`，起播用 `playbackPreferences()`。每次从同一份 Preferences 解析对应字段，保留旧版来源键兼容。首页和起播偏好不解密弹幕服务凭据。片尾连播决策仍读取最新开关。设置刷新按字段合并。保留读取期间的编辑以及开始读取时尚未写完的选择，其余字段仍从快照更新。用 `SettingsViewModelTest` 分别延迟读取和保存，覆盖手动恢复默认值、首页来源、字幕、缓存上限和弹幕。
 

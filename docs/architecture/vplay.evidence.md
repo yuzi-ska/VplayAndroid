@@ -13,6 +13,8 @@
 | 安装包校验及系统安装 | `verifyUpdatePackage`、`installIntent`、`ReleaseDialog` | `UpdatePackageTest`、设备上的 `UpdateInstallerTest` |
 | 更新间隔与弹幕授权 | `DataStoreSettingsStore.reserveAutomaticUpdateCheck`、`SettingsViewModel.saveDanmakuService` | `ServiceSettingsTest`、`SettingsViewModelTest`、`DanmakuServiceRowTest` |
 | 弹幕取数、切集和开关 | `DandanplayDanmakuSource`、`PlayerDanmakuController` | `DandanplayDanmakuSourceTest`、`PlayerViewModelDanmakuTest`、`SettingsViewModelDanmakuTest` |
+| 两页弹幕设置同步 | `DanmakuControls`、`DanmakuPreferenceEditor`、`DataStoreSettingsStore.updateDanmakuPreferences` | `ServiceSettingsTest`、`SettingsViewModelDanmakuTest`、`PlayerViewModelDanmakuTest` |
+| 弹幕显示区域、字号与轨道 | `VplaySlider`、`DanmakuControls`、`clampDanmakuPreferences`、`DanmakuView.rebuildLayout`、`danmakuLaneCount` | `VplaySliderGestureTest`、`DanmakuPreferencesCodecTest`、`DanmakuViewTest`、`DanmakuLayoutTest` |
 | 首页续看和媒体库筛选 | `HomeViewModel`、`resolvePlaybackPositionTicks` | `HomeViewModelTest`、`HomeViewModelCacheTest` |
 | 首页续播入口和自适应导航 | `HomeResumeLead`、`BottomNavBar`、`SideNavRail` | `DetailInteractionTest`、`NavigationBarUiTest`、`AdaptiveLayoutTest` |
 | 令牌刷新、HLS 分片、跨域跳转和拖动预览 | `ServerAddressRegistry.isTrustedRedirect`、`EmbyUrlBuilder.resolvePlaybackCredentials`、`PlaybackSessionRegistry.request`、`EmbyAuthInterceptor.RedirectGuard`、`PlayerViewModel.loadSeekThumbnails` | `EmbyNetworkSafetyTest`、`PlaybackServiceCoordinatorBindingTest`、`BlurayIsoTest`、`PlayerViewModelTest` |

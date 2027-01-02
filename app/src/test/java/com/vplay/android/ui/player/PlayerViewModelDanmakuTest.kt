@@ -86,6 +86,30 @@ class PlayerViewModelDanmakuTest {
     }
 
     @Test
+    fun externalEditsControlCurrentEpisodeAndReuseLoadedItems() = runTest(testDispatcher) {
+        val store = FakeHomeSourceSettingsStore(danmaku = DanmakuPreferences(enabled = false))
+        val source = FakeDanmakuSource(
+            result = DanmakuLoadResult.Matched(
+                episode = DanmakuEpisode(1L, "示例", "第一集"),
+                items = listOf(danmakuItem(timeMs = 1_000L)),
+            ),
+        )
+        val player = viewModel(source = source, settingsStore = store)
+        player.load("item-1", resumeTicks = null)
+        assertTrue(source.requests.isEmpty())
+        store.updateDanmakuPreferences { it.copy(enabled = true) }
+        val ready = player.uiState.value.danmaku
+        assertTrue(ready is DanmakuUiState.Ready)
+        store.updateDanmakuPreferences { it.copy(enabled = false) }
+        assertEquals(DanmakuUiState.Disabled, player.uiState.value.danmaku)
+        store.updateDanmakuPreferences { it.copy(fontScalePercent = 160, displayAreaPercent = 10) }
+        store.updateDanmakuPreferences { it.copy(enabled = true) }
+        assertEquals(ready, player.uiState.value.danmaku)
+        assertEquals(store.danmaku, player.uiState.value.danmakuPreferences)
+        assertEquals(1, source.requests.size)
+    }
+
+    @Test
     fun load_whenMatched_buildsRequestFromSessionAndItem() = runTest(testDispatcher) {
         val items = listOf(danmakuItem(timeMs = 1_000L))
         val source = FakeDanmakuSource(
@@ -210,7 +234,7 @@ class PlayerViewModelDanmakuTest {
     fun previewDanmakuPreferences_appliesImmediatelyAndClampsValues() = runTest(testDispatcher) {
         val vm = viewModel(source = FakeDanmakuSource(), item = episodeItem())
 
-        vm.previewDanmakuPreferences(DanmakuPreferences(fontScalePercent = 999, densityPercent = 1))
+        vm.previewDanmakuPreferences { it.copy(fontScalePercent = 999, densityPercent = 1) }
 
         val prefs = vm.uiState.value.danmakuPreferences
         assertEquals(160, prefs.fontScalePercent)

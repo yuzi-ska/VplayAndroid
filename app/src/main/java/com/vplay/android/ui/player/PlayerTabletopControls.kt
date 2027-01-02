@@ -60,7 +60,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import com.vplay.android.R
-import com.vplay.android.data.settings.DanmakuPreferences
+import com.vplay.android.data.settings.DanmakuChange
 import com.vplay.android.data.settings.DisplayAspectMode
 import com.vplay.android.domain.model.BaseItem
 import com.vplay.android.domain.playback.SkipAction
@@ -94,7 +94,7 @@ internal fun PlayerTabletopControls(
     onAutoPlayNextChanged: (Boolean) -> Unit,
     onDisplayAspectModeChanged: (DisplayAspectMode) -> Unit,
     onDanmakuEnabledChanged: (Boolean) -> Unit,
-    onDanmakuPreview: (DanmakuPreferences) -> Unit,
+    onDanmakuPreview: (DanmakuChange) -> Unit,
     onDanmakuCommit: () -> Unit,
     onDanmakuAddKeyword: (String) -> Unit,
     onDanmakuRemoveKeyword: (String) -> Unit,
